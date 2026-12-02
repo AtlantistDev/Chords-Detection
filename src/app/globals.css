@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+:root {
+  --background: #090914;
+  --foreground: #f8fafc;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+}
+
+.studio-backdrop {
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(67, 56, 202, 0.24), transparent 70%),
+    radial-gradient(ellipse 45% 35% at 88% 18%, rgba(34, 197, 94, 0.08), transparent 65%),
+    radial-gradient(ellipse 40% 35% at 12% 75%, rgba(245, 158, 11, 0.06), transparent 65%);
+}
