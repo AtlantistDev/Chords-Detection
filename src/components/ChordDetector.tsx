@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Swords,
   Trash2,
   Volume2,
   VolumeX,
@@ -61,8 +62,9 @@ import { ChromaBars } from "@/components/ChromaBars";
 import { StringMonitor } from "@/components/StringMonitor";
 import { PerStringTuner } from "@/components/PerStringTuner";
 import { SongAnalyzer } from "@/components/SongAnalyzer";
+import { ChordNinjaGame } from "@/components/ChordNinjaGame";
 
-type StudioMode = "chord" | "per-string" | "mp3";
+type StudioMode = "chord" | "per-string" | "mp3" | "game";
 type SimulatorTab = "Populer" | ChordQuality;
 
 interface ProgressionEntry {
@@ -790,18 +792,20 @@ export function ChordDetector() {
                   />
                   {studioMode === "mp3"
                     ? "Mode Analisis Lagu"
-                    : isListening
-                      ? isSustaining
-                        ? "Menahan Sustain"
-                        : "Mikrofon Aktif"
-                      : isSimulating
-                        ? "Mode Simulasi"
-                        : "Siap Deteksi"}
+                    : studioMode === "game"
+                      ? "Mode Game"
+                      : isListening
+                        ? isSustaining
+                          ? "Menahan Sustain"
+                          : "Mikrofon Aktif"
+                        : isSimulating
+                          ? "Mode Simulasi"
+                          : "Siap Deteksi"}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-                {CHORD_DICTIONARY.length} kamus chord · Deteksi 6 senar &amp; tuner ·
-                Analisis lagu MP3 (BPM &amp; Lirik)
+                {CHORD_DICTIONARY.length} kamus chord · Per-Senar &amp; Tuner ·
+                MP3 &amp; Lirik · Game Chord Ninja
               </p>
             </div>
           </div>
@@ -855,12 +859,15 @@ export function ChordDetector() {
           )}
         </div>
 
-        {/* Studio Mode Switcher + Technical Strip */}
-        <div className="mt-4 pt-3.5 border-t border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        {/* Top Navbar: 4 Mode Navigasi Utama + Kontrol Capo & Teknis */}
+        <nav
+          aria-label="Navigasi utama studio gitar"
+          className="mt-4 pt-3.5 border-t border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+        >
           <div
             role="tablist"
-            aria-label="Mode kerja studio gitar"
-            className="grid grid-cols-3 sm:inline-flex gap-1.5 rounded-xl bg-[#090a16] p-1 border border-slate-800/90"
+            aria-label="Pilih mode studio"
+            className="grid grid-cols-2 sm:inline-flex gap-1.5 rounded-xl bg-[#090a16] p-1 border border-slate-800/90"
           >
             <button
               type="button"
@@ -905,6 +912,30 @@ export function ChordDetector() {
             >
               <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>MP3 + Lirik &amp; BPM</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === "game"}
+              onClick={() => handleModeSwitch("game")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                studioMode === "game"
+                  ? "bg-amber-500 text-slate-950 shadow-sm"
+                  : "text-amber-300/90 hover:text-amber-200 hover:bg-amber-500/10"
+              }`}
+            >
+              <Swords className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Chord Ninja</span>
+              <span
+                className={`rounded px-1 py-0.5 font-mono text-[9px] font-bold ${
+                  studioMode === "game"
+                    ? "bg-slate-950/20 text-slate-950"
+                    : "bg-amber-500/20 text-amber-300"
+                }`}
+              >
+                GAME
+              </span>
             </button>
           </div>
 
@@ -964,7 +995,7 @@ export function ChordDetector() {
               )}
             </div>
           )}
-        </div>
+        </nav>
       </header>
 
       {/* Specific Microphone Error Banner */}
@@ -1028,6 +1059,18 @@ export function ChordDetector() {
             </button>
           )}
         </div>
+      )}
+
+      {/* ==================== MODE 4: GAME CHORD NINJA ==================== */}
+      {studioMode === "game" && (
+        <ChordNinjaGame
+          detectedChord={activeChord}
+          concertChord={concertChord}
+          capoFret={capoFret}
+          isListening={isListening}
+          onStartMicrophone={() => void startMicrophone(undefined, false)}
+          onSimulateChord={(chord) => handleSimulateChord(chord, false)}
+        />
       )}
 
       {/* ==================== MODE 3: ANALISIS MP3 + LIRIK & BPM ==================== */}
