@@ -17,6 +17,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Wand2,
 } from "lucide-react";
 import {
   CHORD_DICTIONARY,
@@ -34,19 +35,25 @@ import {
   MAX_ANALYSIS_FREQ_HZ,
   MIN_ANALYSIS_FREQ_HZ,
   MicrophoneErrorInfo,
+  StringDetectionInfo,
   analyzeAnalyserNode,
+  buildSimulatedChordStrings,
+  buildSimulatedSingleString,
   createAudioContext,
+  createIdleStrings,
   dbToLinearRms,
   getMicrophoneErrorMessage,
   isAudioCaptureSupported,
   listAudioInputDevices,
   matchChord,
   playSimulatedChordStrum,
+  playSingleStringPluck,
   requestGuitarMicrophoneStream,
   rmsToDbfs,
 } from "@/lib/audioEngine";
 import { FretboardDiagram } from "@/components/FretboardDiagram";
 import { ChromaBars } from "@/components/ChromaBars";
+import { StringMonitor } from "@/components/StringMonitor";
 
 type SimulatorTab = "Populer" | ChordQuality;
 
@@ -59,12 +66,12 @@ interface ProgressionEntry {
 const EMPTY_CHROMA = new Array<number>(12).fill(0);
 const MIN_GATE_DB = -72;
 const MAX_GATE_DB = -18;
-const DEFAULT_GATE_DB = -54;
+const DEFAULT_GATE_DB = -44;
 const METER_MIN_DB = -72;
 const METER_MAX_DB = -6;
 const MIN_INPUT_GAIN = 1;
 const MAX_INPUT_GAIN = 12;
-const DEFAULT_INPUT_GAIN = 4;
+const DEFAULT_INPUT_GAIN = 2.5;
 
 function dbToMeterPercent(db: number): number {
   const clamped = Math.max(METER_MIN_DB, Math.min(METER_MAX_DB, db));
@@ -86,11 +93,13 @@ export function ChordDetector() {
 
   const [noiseGateDb, setNoiseGateDb] = useState<number>(DEFAULT_GATE_DB);
   const noiseGateRmsRef = useRef<number>(dbToLinearRms(DEFAULT_GATE_DB));
+  const [calibratedFeedback, setCalibratedFeedback] = useState<boolean>(false);
 
   const [inputGain, setInputGain] = useState<number>(DEFAULT_INPUT_GAIN);
   const inputGainRef = useRef<number>(DEFAULT_INPUT_GAIN);
 
   const [rmsDb, setRmsDb] = useState<number>(-90);
+  const latestRmsDbRef = useRef<number>(-90);
   const [isGated, setIsGated] = useState<boolean>(true);
   const [isSustaining, setIsSustaining] = useState<boolean>(false);
   const [zeroSignalWarning, setZeroSignalWarning] = useState<
@@ -100,6 +109,9 @@ export function ChordDetector() {
   const [chroma, setChroma] = useState<number[]>(EMPTY_CHROMA);
   const [activeMatch, setActiveMatch] = useState<ChordCandidate | null>(null);
   const [candidates, setCandidates] = useState<ChordCandidate[]>([]);
+  const [activeStrings, setActiveStrings] = useState<StringDetectionInfo[]>(() =>
+    createIdleStrings()
+  );
 
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simulatorTab, setSimulatorTab] = useState<SimulatorTab>("Populer");
@@ -124,6 +136,7 @@ export function ChordDetector() {
   const zeroSignalStartRef = useRef<number | null>(null);
   const isMountedRef = useRef<boolean>(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const calibrateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const appendToProgression = useCallback(
     (chord: ChordDefinition, source: "mic" | "sim") => {
@@ -194,9 +207,11 @@ export function ChordDetector() {
     setIsListening(false);
     setIsStarting(false);
     setRmsDb(-90);
+    latestRmsDbRef.current = -90;
     setIsGated(true);
     setIsSustaining(false);
     setZeroSignalWarning("none");
+    setActiveStrings(createIdleStrings());
   }, [releaseAudioResources]);
 
   const refreshDevices = useCallback(async () => {
@@ -247,6 +262,10 @@ export function ChordDetector() {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
       }
+      if (calibrateTimerRef.current) {
+        clearTimeout(calibrateTimerRef.current);
+        calibrateTimerRef.current = null;
+      }
       if (previewAudioCtxRef.current) {
         const previewCtx = previewAudioCtxRef.current;
         previewAudioCtxRef.current = null;
@@ -285,9 +304,8 @@ export function ChordDetector() {
       setActiveMatch(null);
       setCandidates([]);
       setChroma(EMPTY_CHROMA);
+      setActiveStrings(createIdleStrings());
 
-      // Buat & aktifkan AudioContext secara sinkron dalam click handler sebelum await getUserMedia
-      // agar browser tidak kehilangan user-gesture activation saat prompt izin muncul.
       let ctx: AudioContext | null = null;
       try {
         ctx = createAudioContext();
@@ -331,12 +349,11 @@ export function ChordDetector() {
 
         const analyser = ctx.createAnalyser();
         analyser.fftSize = FFT_SIZE;
-        analyser.smoothingTimeConstant = 0.65;
+        analyser.smoothingTimeConstant = 0.6;
         analyser.minDecibels = -105;
         analyser.maxDecibels = -10;
 
-        // Node sink senyap (gain = 0) memastikan audio thread browser selalu memproses graph
-        // tanpa mengeluarkan suara ke speaker (bebas feedback).
+        // Sink senyap (gain = 0) memastikan audio thread memproses graph tanpa feedback speaker
         const silentSink = ctx.createGain();
         silentSink.gain.value = 0;
 
@@ -355,7 +372,6 @@ export function ChordDetector() {
         setIsListening(true);
         setIsStarting(false);
 
-        // Muat ulang label perangkat setelah izin mikrofon disetujui
         void refreshDevices();
 
         const freqBuffer = new Float32Array(analyser.frequencyBinCount);
@@ -377,6 +393,7 @@ export function ChordDetector() {
             timeBuffer,
             audioContextRef.current.sampleRate
           );
+          latestRmsDbRef.current = analysis.rmsDb;
 
           // Pantau jika input benar-benar 0 absolut selama >2.5 detik
           if (analysis.peakSample <= 1e-6) {
@@ -395,6 +412,7 @@ export function ChordDetector() {
           const stabilized = stabilizerRef.current.update({
             chroma: analysis.chroma,
             bassChroma: analysis.bassChroma,
+            peaks: analysis.peaks,
             rms: analysis.rms,
             noiseGate: noiseGateRmsRef.current,
             hasSignal: analysis.hasSignal,
@@ -411,7 +429,6 @@ export function ChordDetector() {
             }
           }
 
-          // Sinkronkan state UI ~28fps (atau seketika saat chord terkunci berubah)
           if (lockChanged || now - lastUiSyncRef.current >= 35) {
             lastUiSyncRef.current = now;
             setRmsDb(analysis.rmsDb);
@@ -420,6 +437,7 @@ export function ChordDetector() {
             setChroma(stabilized.displayChroma);
             setActiveMatch(stabilized.lockedMatch);
             setCandidates(stabilized.topCandidates);
+            setActiveStrings(stabilized.activeStrings);
           }
 
           rafIdRef.current = requestAnimationFrame(processFrame);
@@ -465,6 +483,32 @@ export function ChordDetector() {
     noiseGateRmsRef.current = dbToLinearRms(db);
   };
 
+  const handleAutoCalibrateGate = () => {
+    const measuredDb = latestRmsDbRef.current;
+    // Set Noise Gate +7 dB di atas kebisingan ruangan saat ini (dibatasi -64 s/d -20 dB)
+    const targetDb =
+      measuredDb <= -80
+        ? DEFAULT_GATE_DB
+        : Math.max(-64, Math.min(-20, Math.round(measuredDb + 7)));
+
+    setNoiseGateDb(targetDb);
+    noiseGateRmsRef.current = dbToLinearRms(targetDb);
+    stabilizerRef.current.reset();
+    lastLockedIdRef.current = null;
+    setActiveMatch(null);
+    setCandidates([]);
+    setActiveStrings(createIdleStrings());
+    setCalibratedFeedback(true);
+
+    if (calibrateTimerRef.current) {
+      clearTimeout(calibrateTimerRef.current);
+    }
+    calibrateTimerRef.current = setTimeout(() => {
+      setCalibratedFeedback(false);
+      calibrateTimerRef.current = null;
+    }, 1800);
+  };
+
   const handleInputGainChange = (
     event: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -496,12 +540,15 @@ export function ChordDetector() {
 
     const simChroma = buildSimulatedChroma(chord);
     const result = matchChord(simChroma);
+    const simStrings = buildSimulatedChordStrings(chord);
 
     setChroma(simChroma);
     setRmsDb(rmsToDbfs(0.055));
+    setActiveStrings(simStrings);
     setActiveMatch(
       result.bestMatch ?? {
         chord,
+        similarity: 0.99,
         score: 0.99,
         confidence: 99,
       }
@@ -514,6 +561,32 @@ export function ChordDetector() {
 
     if (isAudioPreviewEnabled) {
       playSimulatedChordStrum(chord.frets, previewAudioCtxRef);
+    }
+  };
+
+  const handleSimulateSingleString = (stringIndex: number, fret: number) => {
+    if (isListening || isStarting) {
+      stopMicrophone();
+    }
+
+    setMicError(null);
+    setZeroSignalWarning("none");
+    setIsSimulating(true);
+    setIsGated(false);
+    setIsSustaining(false);
+
+    const { strings, chroma: singleChroma } = buildSimulatedSingleString(
+      stringIndex,
+      fret
+    );
+    setActiveMatch(null);
+    setCandidates([]);
+    setChroma(singleChroma);
+    setActiveStrings(strings);
+    setRmsDb(rmsToDbfs(0.045));
+
+    if (isAudioPreviewEnabled) {
+      playSingleStringPluck(stringIndex, fret, previewAudioCtxRef);
     }
   };
 
@@ -549,6 +622,19 @@ export function ChordDetector() {
   const meterPercent = dbToMeterPercent(rmsDb);
   const gateMarkerPercent = dbToMeterPercent(noiseGateDb);
   const topLiveCandidate = candidates[0] ?? null;
+
+  const primarySingleString = useMemo(() => {
+    if (activeChord) return null;
+    const ringing = activeStrings
+      .filter((s) => s.isRinging)
+      .sort((a, b) => b.level - a.level);
+    return ringing[0] ?? null;
+  }, [activeChord, activeStrings]);
+
+  const ringingStringCount = useMemo(
+    () => activeStrings.filter((s) => s.isRinging).length,
+    [activeStrings]
+  );
 
   return (
     <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex flex-col gap-6">
@@ -600,8 +686,8 @@ export function ChordDetector() {
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-                Deteksi kunci gitar real-time via Web Audio FFT ({FFT_SIZE}{" "}
-                bins · {MIN_ANALYSIS_FREQ_HZ}–{MAX_ANALYSIS_FREQ_HZ} Hz)
+                Deteksi kunci &amp; 6 senar gitar real-time via FFT ({FFT_SIZE}{" "}
+                bins · {MIN_ANALYSIS_FREQ_HZ}–{MAX_ANALYSIS_FREQ_HZ} Hz · Anti-Noise)
               </p>
             </div>
           </div>
@@ -662,14 +748,14 @@ export function ChordDetector() {
                 ? usedFallbackAudio
                   ? "Mode Standar Browser ({ audio: true })"
                   : "Raw Guitar Mode (EC/NS/AGC Nonaktif)"
-                : "EC / NS / AGC otomatis dimatikan saat aktif"}
+                : "Filter Derau Spektral + Deteksi 6 Senar Aktif"}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck
                 className="h-3.5 w-3.5 text-emerald-400"
                 aria-hidden="true"
               />
-              Stabilizer Anti-Kedip &amp; Pembobotan Root Aktif
+              Kebal Bising Saat Diam (Spectral Prominence Gate)
             </span>
           </div>
           {isListening && (
@@ -734,10 +820,10 @@ export function ChordDetector() {
               <p className="font-semibold text-amber-200">
                 {zeroSignalWarning === "muted"
                   ? "Mikrofon terdeteksi dalam status Mute oleh sistem/perangkat."
-                  : "Belum ada sinyal audio masuk dari mikrofon (0.0% / -90 dB)."}
+                  : "Belum ada sinyal audio masuk dari mikrofon (-∞ dB)."}
               </p>
               <p className="text-amber-100/80 mt-0.5 text-xs">
-                Periksa apakah mikrofon tidak di-mute di pengaturan Windows atau pilih
+                Pastikan mikrofon tidak di-mute di pengaturan Windows atau pilih
                 perangkat mikrofon lain. Sebagian webcam USB juga memerlukan Mode Standar
                 Browser agar AGC aktif.
               </p>
@@ -757,29 +843,54 @@ export function ChordDetector() {
 
       {/* Main Studio Workspace Grid */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left/Center Column: Active Chord Readout + Gain & Noise Gate + Chroma Spectrum */}
+        {/* Left/Center Column: Active Chord/Note Readout + 6-String Monitor + Chroma Spectrum */}
         <div className="lg:col-span-7 flex flex-col gap-6">
-          {/* Active Chord Display Card */}
+          {/* Active Chord / Single-String Display Card */}
           <div className="rounded-2xl border border-indigo-400/15 bg-gradient-to-br from-[#141630] via-[#111224] to-[#0d0e1c] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.55)]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-indigo-300/90">
                   <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Kunci Terdeteksi</span>
+                  <span>
+                    {activeChord
+                      ? "Kunci Gitar Terdeteksi"
+                      : primarySingleString
+                        ? "Petikan Senar Tunggal"
+                        : "Status Deteksi"}
+                  </span>
                 </div>
 
-                <div className="mt-2 flex items-baseline gap-3.5">
+                <div className="mt-2 flex flex-wrap items-baseline gap-3">
                   <span
                     translate="no"
                     className={`notranslate font-heading text-6xl sm:text-7xl font-bold tracking-tight tabular-nums leading-none ${
-                      activeChord ? "text-slate-50" : "text-slate-600"
+                      activeChord
+                        ? "text-slate-50"
+                        : primarySingleString
+                          ? "text-sky-300"
+                          : "text-slate-600"
                     }`}
                   >
-                    {activeChord ? activeChord.name : "—"}
+                    {activeChord
+                      ? activeChord.name
+                      : primarySingleString
+                        ? primarySingleString.detectedNote
+                        : "—"}
                   </span>
+
                   {activeMatch && (
                     <span className="inline-flex items-center rounded-full bg-emerald-500/15 border border-emerald-400/40 px-3 py-1 font-mono text-xs font-semibold text-emerald-300 tabular-nums">
                       {activeMatch.confidence}% cocok
+                    </span>
+                  )}
+
+                  {!activeChord && primarySingleString && (
+                    <span className="inline-flex items-center rounded-full bg-sky-500/15 border border-sky-400/40 px-3 py-1 font-mono text-xs font-semibold text-sky-200 tabular-nums">
+                      Senar {primarySingleString.stringNumber} (
+                      {primarySingleString.fret === 0
+                        ? "Open"
+                        : `Fret ${primarySingleString.fret}`}
+                      )
                     </span>
                   )}
                 </div>
@@ -787,23 +898,38 @@ export function ChordDetector() {
                 <p className="mt-2 text-sm text-slate-300">
                   {activeChord
                     ? `${activeChord.fullName} · ${
-                        activeChord.isOpenPosition ? "Open Position" : "Barre Position"
-                      }`
-                    : isListening
-                      ? !isGated && topLiveCandidate
-                        ? `Menganalisis sinyal: kandidat terdekat ${topLiveCandidate.chord.name} (${topLiveCandidate.confidence}%)...`
-                        : "Mendengarkan... Petik seluruh senar kunci gitar Anda."
-                      : "Klik Mulai Deteksi atau pilih tombol Simulasi Chord di bawah."}
+                        activeChord.isOpenPosition
+                          ? "Open Position"
+                          : "Barre Position"
+                      } · ${ringingStringCount} senar aktif`
+                    : primarySingleString
+                      ? `Nada tunggal pada Senar ${primarySingleString.stringNumber} (${
+                          primarySingleString.frequencyHz?.toFixed(1) ?? ""
+                        } Hz${
+                          primarySingleString.centsOff !== null
+                            ? ` · ${
+                                primarySingleString.centsOff >= 0 ? "+" : ""
+                              }${primarySingleString.centsOff} ct`
+                            : ""
+                        }) — petik >= 3 senar untuk mendeteksi kunci.`
+                      : isListening
+                        ? !isGated && topLiveCandidate
+                          ? `Menganalisis harmonik: kandidat ${topLiveCandidate.chord.name} (${topLiveCandidate.confidence}%)...`
+                          : "Diam / Menunggu petikan senar gitar Anda."
+                        : "Klik Mulai Deteksi atau pilih tombol Simulasi di bawah."}
                 </p>
               </div>
 
-              {/* Nada Penyusun Chord */}
+              {/* Susunan Nada Chord */}
               <div className="flex flex-col sm:items-end gap-2">
                 <span className="text-[11px] uppercase tracking-wider text-slate-400">
-                  Susunan Nada
+                  {activeChord ? "Susunan Nada" : "Nada Aktif"}
                 </span>
                 {activeChord ? (
-                  <div translate="no" className="notranslate flex flex-wrap gap-1.5">
+                  <div
+                    translate="no"
+                    className="notranslate flex flex-wrap gap-1.5"
+                  >
                     {activeNotes.map((noteName, index) => (
                       <span
                         key={`${noteName}-${index}`}
@@ -822,6 +948,25 @@ export function ChordDetector() {
                       </span>
                     ))}
                   </div>
+                ) : ringingStringCount > 0 ? (
+                  <div
+                    translate="no"
+                    className="notranslate flex flex-wrap gap-1.5"
+                  >
+                    {activeStrings
+                      .filter((s) => s.isRinging && s.detectedNote)
+                      .map((s) => (
+                        <span
+                          key={`ring-${s.stringNumber}`}
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs font-semibold bg-sky-500/15 border border-sky-400/40 text-sky-200"
+                        >
+                          <span className="text-[10px] text-sky-300/75">
+                            S{s.stringNumber}
+                          </span>
+                          {s.detectedNote}
+                        </span>
+                      ))}
+                  </div>
                 ) : (
                   <span className="font-mono text-xs text-slate-500">
                     – · – · –
@@ -830,7 +975,7 @@ export function ChordDetector() {
               </div>
             </div>
 
-            {/* Kandidat Terdekat (disambiguasi transparan) */}
+            {/* Kandidat Terdekat */}
             {candidates.length > 1 && activeChord && (
               <div className="mt-4 pt-3.5 border-t border-indigo-400/10 flex flex-wrap items-center gap-2">
                 <span className="text-[11px] text-slate-400 mr-1">
@@ -851,28 +996,44 @@ export function ChordDetector() {
               </div>
             )}
 
-            {/* Live Input Meter + Noise Gate (dBFS) + Input Gain Pre-Amp */}
+            {/* Live Input Meter + Noise Gate + Auto-Kalibrasi + Input Gain */}
             <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-col gap-4">
-              {/* Live Level Meter & Gate */}
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <label
-                    htmlFor="noise-gate-slider"
-                    className="inline-flex items-center gap-1.5 font-medium text-slate-200"
-                  >
-                    <Sliders
-                      className="h-3.5 w-3.5 text-indigo-400"
-                      aria-hidden="true"
-                    />
-                    Noise Gate (Ambang Sinyal)
-                  </label>
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="noise-gate-slider"
+                      className="inline-flex items-center gap-1.5 font-medium text-slate-200"
+                    >
+                      <Sliders
+                        className="h-3.5 w-3.5 text-indigo-400"
+                        aria-hidden="true"
+                      />
+                      Noise Gate
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAutoCalibrateGate}
+                      disabled={!isListening}
+                      title="Otomatis sesuaikan Noise Gate +7 dB di atas suara ruangan saat diam"
+                      className="inline-flex items-center gap-1 rounded-md border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/20 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Wand2 className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {calibratedFeedback
+                          ? "Terkalibrasi!"
+                          : "Kalibrasi Sunyi"}
+                      </span>
+                    </button>
+                  </div>
+
                   <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
                     <span className="text-slate-400">
                       Input:{" "}
                       <span
                         className={
                           isGated && isListening
-                            ? "text-amber-300"
+                            ? "text-slate-400"
                             : "text-emerald-300"
                         }
                       >
@@ -888,7 +1049,6 @@ export function ChordDetector() {
                   </div>
                 </div>
 
-                {/* Level Meter logaritmik dengan garis penanda Noise Gate */}
                 <div
                   aria-hidden="true"
                   className="relative h-2.5 w-full rounded-full bg-[#090a16] border border-slate-800 overflow-hidden"
@@ -896,7 +1056,7 @@ export function ChordDetector() {
                   <div
                     style={{ width: `${meterPercent}%` }}
                     className={`h-full rounded-full transition-all duration-75 motion-reduce:transition-none ${
-                      rmsDb >= noiseGateDb
+                      !isGated && rmsDb >= noiseGateDb
                         ? "bg-gradient-to-r from-indigo-500 via-emerald-400 to-emerald-300"
                         : "bg-slate-600"
                     }`}
@@ -924,7 +1084,7 @@ export function ChordDetector() {
                 </div>
               </div>
 
-              {/* Pre-Amp Input Gain Slider untuk mic webcam / gitar akustik jarak jauh */}
+              {/* Pre-Amp Input Gain Slider */}
               <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-800/60">
                 <div className="flex items-center justify-between text-xs">
                   <label
@@ -956,7 +1116,46 @@ export function ChordDetector() {
             </div>
           </div>
 
-          {/* 12-Note Chroma Spectrum Card */}
+          {/* 6-String Real-Time Detector Card */}
+          <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)]">
+            <StringMonitor
+              strings={activeStrings}
+              activeChord={activeChord}
+              onSelectString={handleSimulateSingleString}
+            />
+          </div>
+        </div>
+
+        {/* Right Column: Dynamic SVG Fretboard + Chroma Spectrum */}
+        <div className="lg:col-span-5 flex flex-col gap-6">
+          <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-100 font-heading">
+                  Diagram Fretboard Live
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Menyorot posisi jari &amp; senar yang aktif berbunyi
+                </p>
+              </div>
+              {activeChord && (
+                <span
+                  translate="no"
+                  className="notranslate rounded-lg border border-indigo-400/20 bg-[#0a0b18] px-2.5 py-1 font-mono text-xs text-slate-200 tracking-wider"
+                >
+                  {activeChord.frets.join(" ")}
+                </span>
+              )}
+            </div>
+
+            <div className="flex-1 flex items-center justify-center py-2">
+              <FretboardDiagram
+                chord={activeChord}
+                activeStrings={activeStrings}
+              />
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex-1">
             <ChromaBars
               chroma={chroma}
@@ -964,32 +1163,6 @@ export function ChordDetector() {
               isListening={isListening}
               isSimulating={isSimulating}
             />
-          </div>
-        </div>
-
-        {/* Right Column: Dynamic SVG Fretboard Card */}
-        <div className="lg:col-span-5 rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div>
-              <h2 className="text-base font-semibold text-slate-100 font-heading">
-                Diagram Fretboard
-              </h2>
-              <p className="text-xs text-slate-400">
-                Posisi jari, senar terbuka, dan mute
-              </p>
-            </div>
-            {activeChord && (
-              <span
-                translate="no"
-                className="notranslate rounded-lg border border-indigo-400/20 bg-[#0a0b18] px-2.5 py-1 font-mono text-xs text-slate-200 tracking-wider"
-              >
-                {activeChord.frets.join(" ")}
-              </span>
-            )}
-          </div>
-
-          <div className="flex-1 flex items-center justify-center py-2">
-            <FretboardDiagram chord={activeChord} />
           </div>
         </div>
       </section>
@@ -1096,11 +1269,11 @@ export function ChordDetector() {
                   aria-hidden="true"
                 />
                 <h2 className="text-base font-semibold text-slate-100 font-heading">
-                  Simulasi Chord Tanpa Mikrofon
+                  Simulasi Chord &amp; Senar Tanpa Mikrofon
                 </h2>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Uji pencocokan Cosine Similarity, spektrum chroma, dan diagram fretboard secara instan
+                Pilih chord di bawah atau klik salah satu baris pada Detektor 6 Senar untuk uji petikan
               </p>
             </div>
 
