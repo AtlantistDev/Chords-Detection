@@ -69,6 +69,20 @@ export interface ChordMatchResult {
   isSingleNoteSignal: boolean;
 }
 
+export interface PerStringTunerReading {
+  isActive: boolean;
+  stringIndex: number | null; // 0 = Senar 6 .. 5 = Senar 1
+  stringNumber: 6 | 5 | 4 | 3 | 2 | 1 | null;
+  openNote: string | null;
+  detectedNote: string | null; // mis. "E2", "G3"
+  fret: number | null;
+  frequencyHz: number | null;
+  targetHz: number | null;
+  centsOff: number; // -50..+50
+  inTune: boolean; // |centsOff| <= 6
+  tuningHint: "Pas" | "Naikkan" | "Turunkan" | "Diam";
+}
+
 export interface AudioInputDeviceInfo {
   deviceId: string;
   label: string;
@@ -362,7 +376,10 @@ export function extractChromaFromSpectrum(
 
     fullChroma[pc] += energy;
     if (p.freqHz <= BASS_MAX_FREQ_HZ) {
-      rawBassChroma[pc] += energy;
+      // Beri bobot lebih tinggi pada nada paling rendah (lowest bass fundamental)
+      // agar pasangan inversi seperti Csus2 [C-D-G] vs Gsus4 [G-C-D] terpisah mutlak.
+      const lowestRegisterBias = Math.pow(240 / Math.max(75, p.freqHz), 1.8);
+      rawBassChroma[pc] += energy * lowestRegisterBias;
     }
   }
 
@@ -609,6 +626,152 @@ export function detectActiveStrings(
 }
 
 /**
+ * Detektor presisi tinggi khusus mode Per-Senar & Tuner.
+ * Mendukung mode Auto (menentukan senar + fret otomatis dari petikan)
+ * maupun mode Kunci Senar (fokus pada Senar 6..1 tertentu untuk tuning / cek nada).
+ */
+export function detectPerStringTuner(
+  peaks: SpectralPeak[],
+  lockedStringIndex: number | null = null
+): PerStringTunerReading {
+  const idle: PerStringTunerReading = {
+    isActive: false,
+    stringIndex: lockedStringIndex,
+    stringNumber:
+      lockedStringIndex !== null
+        ? ([6, 5, 4, 3, 2, 1][lockedStringIndex] as 6 | 5 | 4 | 3 | 2 | 1)
+        : null,
+    openNote:
+      lockedStringIndex !== null ? STANDARD_TUNING[lockedStringIndex] : null,
+    detectedNote: null,
+    fret: null,
+    frequencyHz: null,
+    targetHz:
+      lockedStringIndex !== null ? OPEN_STRING_FREQS_HZ[lockedStringIndex] : null,
+    centsOff: 0,
+    inTune: false,
+    tuningHint: "Diam",
+  };
+
+  if (peaks.length === 0) return idle;
+
+  const findPeakInWindow = (targetHz: number, maxCents: number) => {
+    let best: SpectralPeak | null = null;
+    let bestCents = 0;
+    for (const p of peaks) {
+      if (p.freqHz < targetHz * 0.88 || p.freqHz > targetHz * 1.12) continue;
+      const cents = 1200 * Math.log2(p.freqHz / targetHz);
+      if (Math.abs(cents) <= maxCents && (!best || p.magnitude > best.magnitude)) {
+        best = p;
+        bestCents = cents;
+      }
+    }
+    return { peak: best, cents: bestCents };
+  };
+
+  // Mode Kunci Senar: cek nada terbuka senar (+-140 cents untuk tuning senar kendur/kencang)
+  // atau fret 0..15 pada senar tersebut.
+  if (lockedStringIndex !== null && lockedStringIndex >= 0 && lockedStringIndex < 6) {
+    const openMidi = OPEN_STRING_MIDI[lockedStringIndex];
+    const openFreq = OPEN_STRING_FREQS_HZ[lockedStringIndex];
+
+    // Prioritaskan pencocokan di sekitar nada open string untuk tuning (+-140 cents)
+    const openH1 = findPeakInWindow(openFreq, 140);
+    const openH2 = findPeakInWindow(2 * openFreq, 140);
+    if (openH1.peak || (lockedStringIndex <= 1 && openH2.peak)) {
+      const freq = openH1.peak
+        ? openH1.peak.freqHz
+        : (openH2.peak?.freqHz ?? openFreq) / 2;
+      const centsRaw = 1200 * Math.log2(freq / openFreq);
+      const cents = Math.max(-50, Math.min(50, Math.round(centsRaw)));
+      const inTune = Math.abs(centsRaw) <= 6;
+      return {
+        isActive: true,
+        stringIndex: lockedStringIndex,
+        stringNumber: [6, 5, 4, 3, 2, 1][lockedStringIndex] as 6 | 5 | 4 | 3 | 2 | 1,
+        openNote: STANDARD_TUNING[lockedStringIndex],
+        detectedNote: midiToNoteLabel(openMidi),
+        fret: 0,
+        frequencyHz: Math.round(freq * 10) / 10,
+        targetHz: Math.round(openFreq * 10) / 10,
+        centsOff: cents,
+        inTune,
+        tuningHint: inTune ? "Pas" : centsRaw < 0 ? "Naikkan" : "Turunkan",
+      };
+    }
+
+    // Jika bukan open string, cari fret 1..15 pada senar terkunci
+    let bestFret = -1;
+    let bestScore = 0;
+    let bestFreq = 0;
+    let bestCents = 0;
+    for (let fret = 1; fret <= 15; fret += 1) {
+      const midi = openMidi + fret;
+      const f0 = 440 * Math.pow(2, (midi - 69) / 12);
+      const h1 = findPeakInWindow(f0, 48);
+      if (!h1.peak) continue;
+      const h2 = findPeakInWindow(2 * f0, 48);
+      const score = h1.peak.magnitude + 0.4 * (h2.peak?.magnitude ?? 0);
+      if (score > bestScore) {
+        bestScore = score;
+        bestFret = fret;
+        bestFreq = h1.peak.freqHz;
+        bestCents = Math.round(h1.cents);
+      }
+    }
+
+    if (bestFret !== -1) {
+      const midi = openMidi + bestFret;
+      const targetHz = 440 * Math.pow(2, (midi - 69) / 12);
+      const clampedCents = Math.max(-50, Math.min(50, bestCents));
+      const inTune = Math.abs(bestCents) <= 6;
+      return {
+        isActive: true,
+        stringIndex: lockedStringIndex,
+        stringNumber: [6, 5, 4, 3, 2, 1][lockedStringIndex] as 6 | 5 | 4 | 3 | 2 | 1,
+        openNote: STANDARD_TUNING[lockedStringIndex],
+        detectedNote: midiToNoteLabel(midi),
+        fret: bestFret,
+        frequencyHz: Math.round(bestFreq * 10) / 10,
+        targetHz: Math.round(targetHz * 10) / 10,
+        centsOff: clampedCents,
+        inTune,
+        tuningHint: inTune ? "Pas" : bestCents < 0 ? "Naikkan" : "Turunkan",
+      };
+    }
+
+    return idle;
+  }
+
+  // Mode Auto: pilih senar paling dominan dari deteksi aktif 6 senar
+  const activeStrings = detectActiveStrings(peaks, null).filter((s) => s.isRinging);
+  if (activeStrings.length === 0) return idle;
+
+  activeStrings.sort((a, b) => b.level - a.level);
+  const top = activeStrings[0];
+  const fret = top.fret ?? 0;
+  const midi = OPEN_STRING_MIDI[top.stringIndex] + fret;
+  const targetHz = 440 * Math.pow(2, (midi - 69) / 12);
+  const centsRaw = top.centsOff ?? 0;
+  const cents = Math.max(-50, Math.min(50, centsRaw));
+  const inTune = Math.abs(centsRaw) <= 6;
+
+  return {
+    isActive: true,
+    stringIndex: top.stringIndex,
+    stringNumber: top.stringNumber,
+    openNote: top.openNote,
+    detectedNote: top.detectedNote,
+    fret,
+    frequencyHz: top.frequencyHz,
+    targetHz: Math.round(targetHz * 10) / 10,
+    centsOff: cents,
+    inTune,
+    tuningHint: inTune ? "Pas" : centsRaw < 0 ? "Naikkan" : "Turunkan",
+  };
+}
+
+/**
  * Mengambil spektrum langsung dari AnalyserNode Web Audio API.
  */
 export function analyzeAnalyserNode(
@@ -654,10 +817,12 @@ export function matchChord(
     return { bestMatch: null, topCandidates: [], isSingleNoteSignal: false };
   }
 
-  // Jika hanya 1 atau 2 nada tipis yang berbunyi (mis. petik 1 senar), jangan paksa tebak chord penuh
-  if (presentNotes < 3 || strongNotes < 2) {
+  // Petikan 1 senar tunggal tidak boleh menebak chord.
+  // Izinkan 2 nada kuat hanya jika cocok dengan Power Chord ("5", interval [0, 7]).
+  if (presentNotes < 2 || strongNotes < 2) {
     return { bestMatch: null, topCandidates: [], isSingleNoteSignal: true };
   }
+  const allowOnlyPowerChords = presentNotes === 2;
 
   // Tolak vektor datar/bising bila lebih dari 8 pitch class sama-sama tinggi (>0.55)
   const saturatedCount = chroma.filter((v) => v >= 0.55).length;
@@ -676,69 +841,101 @@ export function matchChord(
     }
   }
 
-  const scored: ChordCandidate[] = CHORD_DICTIONARY.map((chord) => {
-    const similarity = cosineSimilarity(chroma, chord.template);
-    const noteSet = new Set(chord.chromaNotes);
+  const scored: ChordCandidate[] = CHORD_DICTIONARY.filter((chord) =>
+    allowOnlyPowerChords ? chord.quality === "5" : true
+  )
+    .map((chord) => {
+      const similarity = cosineSimilarity(chroma, chord.template);
+      const noteSet = new Set(chord.chromaNotes);
 
-    // Hitung kebocoran energi di luar nada penyusun chord (rata-rata & puncak tertinggi)
-    let outSum = 0;
-    let outCount = 0;
-    let maxOut = 0;
-    for (let pc = 0; pc < 12; pc += 1) {
-      if (!noteSet.has(pc)) {
-        const val = chroma[pc] ?? 0;
-        outSum += val;
-        outCount += 1;
-        if (val > maxOut) maxOut = val;
+      // Hitung kebocoran energi di luar nada penyusun chord
+      let outSum = 0;
+      let outCount = 0;
+      let maxOut = 0;
+      for (let pc = 0; pc < 12; pc += 1) {
+        if (!noteSet.has(pc)) {
+          const val = chroma[pc] ?? 0;
+          outSum += val;
+          outCount += 1;
+          if (val > maxOut) maxOut = val;
+        }
       }
-    }
-    const outAvg = outCount > 0 ? outSum / outCount : 0;
-    const outPenalty = 0.16 * outAvg + 0.22 * maxOut;
+      const outAvg = outCount > 0 ? outSum / outCount : 0;
+      const outPenalty = 0.16 * outAvg + 0.28 * maxOut;
 
-    // Validasi ketercukupan nada kunci utama (root, 3rd, dan 7th untuk chord 7th/Min7)
-    let missingPenalty = 0;
-    const rootEnergy = chroma[chord.root] ?? 0;
-    const thirdPc = chord.chromaNotes[1];
-    const thirdEnergy = chroma[thirdPc] ?? 0;
+      // Validasi ketercukupan nada karakteristik setiap jenis chord
+      let missingPenalty = 0;
+      const rootEnergy = chroma[chord.root] ?? 0;
+      const charPc = chord.chromaNotes[1];
+      const charEnergy = chroma[charPc] ?? 0;
 
-    if (rootEnergy < 0.22) missingPenalty += 0.16;
-    if (thirdEnergy < 0.16) missingPenalty += 0.15;
+      if (rootEnergy < 0.24) missingPenalty += 0.18;
+      if (charEnergy < 0.18) missingPenalty += 0.17;
 
-    if (chord.chromaNotes.length === 4) {
-      const seventhPc = chord.chromaNotes[3];
-      const seventhEnergy = chroma[seventhPc] ?? 0;
-      if (seventhEnergy < 0.16) {
-        missingPenalty += 0.18;
+      // Guard khusus Power Chord ("5"): tolak jika nada 3rd (major/minor) hadir
+      if (chord.quality === "5") {
+        const maj3 = chroma[(chord.root + 4) % 12] ?? 0;
+        const min3 = chroma[(chord.root + 3) % 12] ?? 0;
+        if (Math.max(maj3, min3) >= 0.2) {
+          missingPenalty += 0.28;
+        }
       }
-    }
 
-    // Penguatan register bass untuk disambiguasi C vs Am7, F vs Dm7, G vs Em7
-    let bassBonus = 0;
-    if (bassChroma) {
-      bassBonus += 0.05 * (bassChroma[chord.root] ?? 0);
-      if (dominantBassVal >= 0.7 && dominantBassPc === chord.root) {
-        bassBonus += 0.04;
+      // Guard khusus triad 3-nada vs chord 4-nada:
+      // 4-note chord (7th, Min7, Maj7, Add9) wajib memiliki nada ke-4 yang benar-benar jelas (>= 0.22)
+      let parsimonyBonus = 0;
+      if (chord.chromaNotes.length === 4) {
+        const extPc = chord.chromaNotes[3];
+        const extEnergy = chroma[extPc] ?? 0;
+        if (extEnergy < 0.22) {
+          missingPenalty += 0.22;
+        }
+      } else if (chord.chromaNotes.length === 3) {
+        // Keunggulan kecil hanya saat triad murni tidak memiliki nada luar yang kuat
+        parsimonyBonus = maxOut < 0.22 ? 0.018 : 0;
       }
-    }
 
-    const rawScore = similarity + bassBonus - outPenalty - missingPenalty;
-    const score = Math.min(1, Math.max(0, rawScore));
+      // Penguatan register bass untuk disambiguasi C vs Am7, F vs Dm7, G vs Em7
+      let bassBonus = 0;
+      if (bassChroma) {
+        bassBonus += 0.055 * (bassChroma[chord.root] ?? 0);
+        if (dominantBassVal >= 0.7 && dominantBassPc === chord.root) {
+          bassBonus += 0.045;
+        }
+      } else {
+        bassBonus += 0.04 * (chroma[chord.root] ?? 0);
+      }
 
-    return {
-      chord,
-      similarity,
-      score,
-      confidence: Math.round(score * 100),
-    };
-  }).sort((a, b) => b.score - a.score);
+      const rawScore =
+        0.9 * similarity +
+        bassBonus +
+        parsimonyBonus -
+        outPenalty -
+        missingPenalty;
+      const score = Math.min(1, Math.max(0, rawScore));
+
+      return {
+        chord,
+        similarity,
+        rawScore,
+        score,
+        confidence: Math.round(score * 100),
+      };
+    })
+    .sort((a, b) => b.rawScore - a.rawScore)
+    .map(({ rawScore: _raw, ...candidate }) => {
+      void _raw;
+      return candidate;
+    });
 
   const topCandidates = scored.slice(0, 4);
   const top = topCandidates[0] ?? null;
+  const bestMatch = top && top.score >= minSimilarity ? top : null;
 
   return {
-    bestMatch: top && top.score >= minSimilarity ? top : null,
+    bestMatch,
     topCandidates,
-    isSingleNoteSignal: false,
+    isSingleNoteSignal: allowOnlyPowerChords && !bestMatch,
   };
 }
 
@@ -750,6 +947,7 @@ export interface StabilizerInput {
   noiseGate: number;
   hasSignal: boolean;
   timestampMs: number;
+  lockedStringIndex?: number | null;
 }
 
 export interface StabilizerOutput {
@@ -757,6 +955,7 @@ export interface StabilizerOutput {
   lockedMatch: ChordCandidate | null;
   topCandidates: ChordCandidate[];
   activeStrings: StringDetectionInfo[];
+  tunerReading: PerStringTunerReading;
   isSingleNoteMode: boolean;
   isGated: boolean;
   isSustaining: boolean;
@@ -876,8 +1075,10 @@ export class ChordStabilizer {
       noiseGate,
       hasSignal,
       timestampMs,
+      lockedStringIndex = null,
     } = input;
     const isAboveGate = hasSignal && rms >= noiseGate;
+    const idleTuner = detectPerStringTuner([], lockedStringIndex);
 
     if (!isAboveGate) {
       for (let i = 0; i < 12; i += 1) {
@@ -905,6 +1106,7 @@ export class ChordStabilizer {
           lockedMatch: this.lockedCandidate,
           topCandidates: this.latestCandidates,
           activeStrings: [...this.smoothedStrings],
+          tunerReading: idleTuner,
           isSingleNoteMode: false,
           isGated: true,
           isSustaining: true,
@@ -924,6 +1126,7 @@ export class ChordStabilizer {
         lockedMatch: this.lockedCandidate,
         topCandidates: this.latestCandidates,
         activeStrings: [...this.smoothedStrings],
+        tunerReading: idleTuner,
         isSingleNoteMode: this.singleNoteActive && !this.lockedCandidate,
         isGated: true,
         isSustaining: Boolean(this.lockedCandidate),
@@ -1006,12 +1209,14 @@ export class ChordStabilizer {
       this.lockedCandidate?.chord ?? null
     );
     this.blendStrings(rawStrings);
+    const tunerReading = detectPerStringTuner(peaks, lockedStringIndex);
 
     return {
       displayChroma: [...this.smoothedChroma],
       lockedMatch: this.lockedCandidate,
       topCandidates: this.latestCandidates,
       activeStrings: [...this.smoothedStrings],
+      tunerReading,
       isSingleNoteMode: this.singleNoteActive && !this.lockedCandidate,
       isGated: false,
       isSustaining: false,

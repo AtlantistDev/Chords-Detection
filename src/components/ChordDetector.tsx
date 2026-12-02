@@ -6,6 +6,8 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Crosshair,
+  Disc3,
   Gauge,
   Guitar,
   Mic,
@@ -35,6 +37,7 @@ import {
   MAX_ANALYSIS_FREQ_HZ,
   MIN_ANALYSIS_FREQ_HZ,
   MicrophoneErrorInfo,
+  PerStringTunerReading,
   StringDetectionInfo,
   analyzeAnalyserNode,
   buildSimulatedChordStrings,
@@ -42,6 +45,7 @@ import {
   createAudioContext,
   createIdleStrings,
   dbToLinearRms,
+  detectPerStringTuner,
   getMicrophoneErrorMessage,
   isAudioCaptureSupported,
   listAudioInputDevices,
@@ -54,7 +58,10 @@ import {
 import { FretboardDiagram } from "@/components/FretboardDiagram";
 import { ChromaBars } from "@/components/ChromaBars";
 import { StringMonitor } from "@/components/StringMonitor";
+import { PerStringTuner } from "@/components/PerStringTuner";
+import { SongAnalyzer } from "@/components/SongAnalyzer";
 
+type StudioMode = "chord" | "per-string" | "mp3";
 type SimulatorTab = "Populer" | ChordQuality;
 
 interface ProgressionEntry {
@@ -73,6 +80,19 @@ const MIN_INPUT_GAIN = 1;
 const MAX_INPUT_GAIN = 12;
 const DEFAULT_INPUT_GAIN = 2.5;
 
+const SIMULATOR_TABS: SimulatorTab[] = [
+  "Populer",
+  "Major",
+  "Minor",
+  "7th",
+  "Min7",
+  "Maj7",
+  "Sus2",
+  "Sus4",
+  "Add9",
+  "5",
+];
+
 function dbToMeterPercent(db: number): number {
   const clamped = Math.max(METER_MIN_DB, Math.min(METER_MAX_DB, db));
   return Math.round(
@@ -81,6 +101,8 @@ function dbToMeterPercent(db: number): number {
 }
 
 export function ChordDetector() {
+  const [studioMode, setStudioMode] = useState<StudioMode>("chord");
+
   const [isMounted, setIsMounted] = useState(false);
   const [isSupported, setIsSupported] = useState(true);
   const [isListening, setIsListening] = useState(false);
@@ -113,6 +135,14 @@ export function ChordDetector() {
     createIdleStrings()
   );
 
+  const [lockedStringIndex, setLockedStringIndex] = useState<number | null>(
+    null
+  );
+  const lockedStringRef = useRef<number | null>(null);
+  const [tunerReading, setTunerReading] = useState<PerStringTunerReading>(() =>
+    detectPerStringTuner([], null)
+  );
+
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simulatorTab, setSimulatorTab] = useState<SimulatorTab>("Populer");
   const [isAudioPreviewEnabled, setIsAudioPreviewEnabled] =
@@ -121,7 +151,6 @@ export function ChordDetector() {
   const [progression, setProgression] = useState<ProgressionEntry[]>([]);
   const [copiedProgression, setCopiedProgression] = useState<boolean>(false);
 
-  // Refs untuk lifecycle Web Audio & animasi agar pembersihan deterministik
   const audioContextRef = useRef<AudioContext | null>(null);
   const previewAudioCtxRef = useRef<AudioContext | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -212,6 +241,7 @@ export function ChordDetector() {
     setIsSustaining(false);
     setZeroSignalWarning("none");
     setActiveStrings(createIdleStrings());
+    setTunerReading(detectPerStringTuner([], lockedStringRef.current));
   }, [releaseAudioResources]);
 
   const refreshDevices = useCallback(async () => {
@@ -305,6 +335,7 @@ export function ChordDetector() {
       setCandidates([]);
       setChroma(EMPTY_CHROMA);
       setActiveStrings(createIdleStrings());
+      setTunerReading(detectPerStringTuner([], lockedStringRef.current));
 
       let ctx: AudioContext | null = null;
       try {
@@ -353,7 +384,6 @@ export function ChordDetector() {
         analyser.minDecibels = -105;
         analyser.maxDecibels = -10;
 
-        // Sink senyap (gain = 0) memastikan audio thread memproses graph tanpa feedback speaker
         const silentSink = ctx.createGain();
         silentSink.gain.value = 0;
 
@@ -395,7 +425,6 @@ export function ChordDetector() {
           );
           latestRmsDbRef.current = analysis.rmsDb;
 
-          // Pantau jika input benar-benar 0 absolut selama >2.5 detik
           if (analysis.peakSample <= 1e-6) {
             if (zeroSignalStartRef.current === null) {
               zeroSignalStartRef.current = now;
@@ -417,6 +446,7 @@ export function ChordDetector() {
             noiseGate: noiseGateRmsRef.current,
             hasSignal: analysis.hasSignal,
             timestampMs: now,
+            lockedStringIndex: lockedStringRef.current,
           });
 
           const nextLockedId = stabilized.lockedMatch?.chord.id ?? null;
@@ -438,6 +468,7 @@ export function ChordDetector() {
             setActiveMatch(stabilized.lockedMatch);
             setCandidates(stabilized.topCandidates);
             setActiveStrings(stabilized.activeStrings);
+            setTunerReading(stabilized.tunerReading);
           }
 
           rafIdRef.current = requestAnimationFrame(processFrame);
@@ -459,10 +490,18 @@ export function ChordDetector() {
     ]
   );
 
+  const handleModeSwitch = (mode: StudioMode) => {
+    setStudioMode(mode);
+    if (mode === "mp3" && (isListening || isStarting)) {
+      stopMicrophone();
+    }
+  };
+
   const handleToggleMicrophone = () => {
     if (isListening || isStarting) {
       stopMicrophone();
     } else {
+      if (studioMode === "mp3") setStudioMode("chord");
       void startMicrophone(undefined, false);
     }
   };
@@ -485,7 +524,6 @@ export function ChordDetector() {
 
   const handleAutoCalibrateGate = () => {
     const measuredDb = latestRmsDbRef.current;
-    // Set Noise Gate +7 dB di atas kebisingan ruangan saat ini (dibatasi -64 s/d -20 dB)
     const targetDb =
       measuredDb <= -80
         ? DEFAULT_GATE_DB
@@ -498,6 +536,7 @@ export function ChordDetector() {
     setActiveMatch(null);
     setCandidates([]);
     setActiveStrings(createIdleStrings());
+    setTunerReading(detectPerStringTuner([], lockedStringRef.current));
     setCalibratedFeedback(true);
 
     if (calibrateTimerRef.current) {
@@ -521,6 +560,14 @@ export function ChordDetector() {
         audioContextRef.current.currentTime,
         0.02
       );
+    }
+  };
+
+  const handleSelectLockedString = (idx: number | null) => {
+    setLockedStringIndex(idx);
+    lockedStringRef.current = idx;
+    if (!isListening) {
+      setTunerReading(detectPerStringTuner([], idx));
     }
   };
 
@@ -564,7 +611,10 @@ export function ChordDetector() {
     }
   };
 
-  const handleSimulateSingleString = (stringIndex: number, fret: number) => {
+  const handleSimulateSingleString = (
+    stringIndex: number,
+    fret: number = 0
+  ) => {
     if (isListening || isStarting) {
       stopMicrophone();
     }
@@ -579,11 +629,25 @@ export function ChordDetector() {
       stringIndex,
       fret
     );
+    const simString = strings[stringIndex];
     setActiveMatch(null);
     setCandidates([]);
     setChroma(singleChroma);
     setActiveStrings(strings);
     setRmsDb(rmsToDbfs(0.045));
+    setTunerReading({
+      isActive: true,
+      stringIndex,
+      stringNumber: simString.stringNumber,
+      openNote: simString.openNote,
+      detectedNote: simString.detectedNote,
+      fret,
+      frequencyHz: simString.frequencyHz,
+      targetHz: simString.frequencyHz,
+      centsOff: 0,
+      inTune: true,
+      tuningHint: "Pas",
+    });
 
     if (isAudioPreviewEnabled) {
       playSingleStringPluck(stringIndex, fret, previewAudioCtxRef);
@@ -656,129 +720,187 @@ export function ChordDetector() {
                 </h1>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
-                    isListening
-                      ? isSustaining
-                        ? "bg-amber-500/15 text-amber-300 border-amber-400/40"
-                        : "bg-emerald-500/15 text-emerald-300 border-emerald-400/40"
-                      : isSimulating
-                        ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/40"
-                        : "bg-slate-800/80 text-slate-300 border-slate-700"
+                    studioMode === "mp3"
+                      ? "bg-violet-500/15 text-violet-200 border-violet-400/40"
+                      : isListening
+                        ? isSustaining
+                          ? "bg-amber-500/15 text-amber-300 border-amber-400/40"
+                          : "bg-emerald-500/15 text-emerald-300 border-emerald-400/40"
+                        : isSimulating
+                          ? "bg-indigo-500/20 text-indigo-200 border-indigo-400/40"
+                          : "bg-slate-800/80 text-slate-300 border-slate-700"
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      isListening
-                        ? isSustaining
-                          ? "bg-amber-400"
-                          : "bg-emerald-400 animate-pulse motion-reduce:animate-none"
-                        : isSimulating
-                          ? "bg-indigo-400"
-                          : "bg-slate-500"
+                      studioMode === "mp3"
+                        ? "bg-violet-400"
+                        : isListening
+                          ? isSustaining
+                            ? "bg-amber-400"
+                            : "bg-emerald-400 animate-pulse motion-reduce:animate-none"
+                          : isSimulating
+                            ? "bg-indigo-400"
+                            : "bg-slate-500"
                     }`}
                   />
-                  {isListening
-                    ? isSustaining
-                      ? "Menahan Sustain"
-                      : "Mikrofon Aktif"
-                    : isSimulating
-                      ? "Mode Simulasi"
-                      : "Siap Deteksi"}
+                  {studioMode === "mp3"
+                    ? "Mode Analisis Lagu"
+                    : isListening
+                      ? isSustaining
+                        ? "Menahan Sustain"
+                        : "Mikrofon Aktif"
+                      : isSimulating
+                        ? "Mode Simulasi"
+                        : "Siap Deteksi"}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-                Deteksi kunci &amp; 6 senar gitar real-time via FFT ({FFT_SIZE}{" "}
-                bins · {MIN_ANALYSIS_FREQ_HZ}–{MAX_ANALYSIS_FREQ_HZ} Hz · Anti-Noise)
+                {CHORD_DICTIONARY.length} kamus chord · Deteksi 6 senar &amp; tuner ·
+                Analisis lagu MP3 (BPM &amp; Lirik)
               </p>
             </div>
           </div>
 
           {/* Controls: Device Picker + Start/Stop Button */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
-              <label htmlFor="audio-input-select" className="sr-only">
-                Perangkat Input Mikrofon
-              </label>
-              <select
-                id="audio-input-select"
-                value={selectedDeviceId}
-                onChange={handleDeviceChange}
-                disabled={!isMounted || !isSupported || isStarting}
-                className="h-11 rounded-xl border border-indigo-400/20 bg-[#0a0b18] px-3 text-xs sm:text-sm text-slate-200 outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-50 cursor-pointer sm:max-w-[230px]"
-              >
-                <option value="">Mikrofon Default Sistem</option>
-                {devices.map((device) => (
-                  <option key={device.deviceId} value={device.deviceId}>
-                    {device.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {studioMode !== "mp3" && (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                <label htmlFor="audio-input-select" className="sr-only">
+                  Perangkat Input Mikrofon
+                </label>
+                <select
+                  id="audio-input-select"
+                  value={selectedDeviceId}
+                  onChange={handleDeviceChange}
+                  disabled={!isMounted || !isSupported || isStarting}
+                  className="h-11 rounded-xl border border-indigo-400/20 bg-[#0a0b18] px-3 text-xs sm:text-sm text-slate-200 outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-50 cursor-pointer sm:max-w-[230px]"
+                >
+                  <option value="">Mikrofon Default Sistem</option>
+                  {devices.map((device) => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <button
-              type="button"
-              onClick={handleToggleMicrophone}
-              disabled={!isMounted || isStarting || !isSupported}
-              className={`h-11 px-5 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111224] disabled:opacity-50 disabled:cursor-not-allowed ${
-                isListening
-                  ? "bg-rose-600 hover:bg-rose-500 text-white focus-visible:ring-rose-400 shadow-[0_0_24px_rgba(225,29,72,0.35)]"
-                  : "bg-emerald-500 hover:bg-emerald-400 text-slate-950 focus-visible:ring-emerald-300 shadow-[0_0_24px_rgba(34,197,94,0.3)]"
-              }`}
-            >
-              {isListening ? (
-                <>
-                  <MicOff className="h-4 w-4" aria-hidden="true" />
-                  <span>Stop Mikrofon</span>
-                </>
-              ) : (
-                <>
-                  <Mic className="h-4 w-4" aria-hidden="true" />
-                  <span>{isStarting ? "Menghubungkan..." : "Mulai Deteksi"}</span>
-                </>
-              )}
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={handleToggleMicrophone}
+                disabled={!isMounted || isStarting || !isSupported}
+                className={`h-11 px-5 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111224] disabled:opacity-50 disabled:cursor-not-allowed ${
+                  isListening
+                    ? "bg-rose-600 hover:bg-rose-500 text-white focus-visible:ring-rose-400 shadow-[0_0_24px_rgba(225,29,72,0.35)]"
+                    : "bg-emerald-500 hover:bg-emerald-400 text-slate-950 focus-visible:ring-emerald-300 shadow-[0_0_24px_rgba(34,197,94,0.3)]"
+                }`}
+              >
+                {isListening ? (
+                  <>
+                    <MicOff className="h-4 w-4" aria-hidden="true" />
+                    <span>Stop Mikrofon</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                    <span>{isStarting ? "Menghubungkan..." : "Mulai Deteksi"}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Technical Audio Metadata Strip */}
-        <div className="mt-3.5 pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span className="inline-flex items-center gap-1.5">
-              <Radio className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-              {isListening
-                ? usedFallbackAudio
-                  ? "Mode Standar Browser ({ audio: true })"
-                  : "Raw Guitar Mode (EC/NS/AGC Nonaktif)"
-                : "Filter Derau Spektral + Deteksi 6 Senar Aktif"}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck
-                className="h-3.5 w-3.5 text-emerald-400"
-                aria-hidden="true"
-              />
-              Kebal Bising Saat Diam (Spectral Prominence Gate)
-            </span>
-          </div>
-          {isListening && (
+        {/* Studio Mode Switcher + Technical Strip */}
+        <div className="mt-4 pt-3.5 border-t border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Mode kerja studio gitar"
+            className="grid grid-cols-3 sm:inline-flex gap-1.5 rounded-xl bg-[#090a16] p-1 border border-slate-800/90"
+          >
             <button
               type="button"
-              onClick={() => void startMicrophone(undefined, !usedFallbackAudio)}
-              className="text-[11px] font-medium text-indigo-300 hover:text-indigo-200 underline underline-offset-2 cursor-pointer"
+              role="tab"
+              aria-selected={studioMode === "chord"}
+              onClick={() => handleModeSwitch("chord")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                studioMode === "chord"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
-              {usedFallbackAudio
-                ? "Kembali ke Raw Guitar Mode"
-                : "Beralih ke Mode Standar Browser"}
+              <Guitar className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Deteksi Chord</span>
             </button>
-          )}
-          {!isSupported && isMounted && (
-            <span className="text-rose-400 font-medium">
-              Browser tidak mendukung Web Audio / getUserMedia — gunakan Mode Simulasi
-            </span>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === "per-string"}
+              onClick={() => handleModeSwitch("per-string")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                studioMode === "per-string"
+                  ? "bg-sky-600 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Per Senar &amp; Tuner</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === "mp3"}
+              onClick={() => handleModeSwitch("mp3")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                studioMode === "mp3"
+                  ? "bg-emerald-600 text-white shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Disc3 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>MP3 + Lirik &amp; BPM</span>
+            </button>
+          </div>
+
+          {studioMode !== "mp3" && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Radio className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                {isListening
+                  ? usedFallbackAudio
+                    ? "Mode Standar Browser"
+                    : "Raw Guitar Mode (EC/NS/AGC Nonaktif)"
+                  : `FFT ${FFT_SIZE} · ${MIN_ANALYSIS_FREQ_HZ}–${MAX_ANALYSIS_FREQ_HZ} Hz`}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck
+                  className="h-3.5 w-3.5 text-emerald-400"
+                  aria-hidden="true"
+                />
+                Anti-Noise Saat Diam
+              </span>
+              {isListening && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void startMicrophone(undefined, !usedFallbackAudio)
+                  }
+                  className="font-medium text-indigo-300 hover:text-indigo-200 underline underline-offset-2 cursor-pointer"
+                >
+                  {usedFallbackAudio
+                    ? "Pakai Raw Guitar Mode"
+                    : "Pakai Mode Standar Browser"}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </header>
 
       {/* Specific Microphone Error Banner */}
-      {micError && (
+      {micError && studioMode !== "mp3" && (
         <div
           role="alert"
           className="rounded-2xl border border-rose-500/40 bg-rose-950/35 p-4 sm:p-5 flex items-start gap-3.5"
@@ -806,7 +928,7 @@ export function ChordDetector() {
       )}
 
       {/* Zero-Signal Watchdog Diagnostic Banner */}
-      {isListening && zeroSignalWarning !== "none" && (
+      {isListening && zeroSignalWarning !== "none" && studioMode !== "mp3" && (
         <div
           role="status"
           className="rounded-2xl border border-amber-500/40 bg-amber-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -823,9 +945,8 @@ export function ChordDetector() {
                   : "Belum ada sinyal audio masuk dari mikrofon (-∞ dB)."}
               </p>
               <p className="text-amber-100/80 mt-0.5 text-xs">
-                Pastikan mikrofon tidak di-mute di pengaturan Windows atau pilih
-                perangkat mikrofon lain. Sebagian webcam USB juga memerlukan Mode Standar
-                Browser agar AGC aktif.
+                Periksa apakah mikrofon tidak di-mute di Windows atau pilih
+                perangkat lain. Sebagian webcam USB perlu Mode Standar Browser.
               </p>
             </div>
           </div>
@@ -841,520 +962,530 @@ export function ChordDetector() {
         </div>
       )}
 
-      {/* Main Studio Workspace Grid */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left/Center Column: Active Chord/Note Readout + 6-String Monitor + Chroma Spectrum */}
-        <div className="lg:col-span-7 flex flex-col gap-6">
-          {/* Active Chord / Single-String Display Card */}
-          <div className="rounded-2xl border border-indigo-400/15 bg-gradient-to-br from-[#141630] via-[#111224] to-[#0d0e1c] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.55)]">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-indigo-300/90">
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {activeChord
-                      ? "Kunci Gitar Terdeteksi"
-                      : primarySingleString
-                        ? "Petikan Senar Tunggal"
-                        : "Status Deteksi"}
-                  </span>
-                </div>
+      {/* ==================== MODE 3: ANALISIS MP3 + LIRIK & BPM ==================== */}
+      {studioMode === "mp3" && <SongAnalyzer />}
 
-                <div className="mt-2 flex flex-wrap items-baseline gap-3">
-                  <span
-                    translate="no"
-                    className={`notranslate font-heading text-6xl sm:text-7xl font-bold tracking-tight tabular-nums leading-none ${
-                      activeChord
-                        ? "text-slate-50"
-                        : primarySingleString
-                          ? "text-sky-300"
-                          : "text-slate-600"
-                    }`}
-                  >
-                    {activeChord
-                      ? activeChord.name
-                      : primarySingleString
-                        ? primarySingleString.detectedNote
-                        : "—"}
-                  </span>
+      {/* ==================== MODE 2: DETEKSI PER SENAR & TUNER ==================== */}
+      {studioMode === "per-string" && (
+        <PerStringTuner
+          reading={tunerReading}
+          activeStrings={activeStrings}
+          lockedStringIndex={lockedStringIndex}
+          onSelectLockedString={handleSelectLockedString}
+          onPlayReferenceTone={handleSimulateSingleString}
+          isListening={isListening}
+        />
+      )}
 
-                  {activeMatch && (
-                    <span className="inline-flex items-center rounded-full bg-emerald-500/15 border border-emerald-400/40 px-3 py-1 font-mono text-xs font-semibold text-emerald-300 tabular-nums">
-                      {activeMatch.confidence}% cocok
-                    </span>
-                  )}
+      {/* ==================== MODE 1: DETEKSI CHORD & 6 SENAR ==================== */}
+      {studioMode === "chord" && (
+        <>
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Left Column: Active Chord/Single-String + Noise Gate + 6-String Monitor */}
+            <div className="lg:col-span-7 flex flex-col gap-6">
+              {/* Active Chord Display Card */}
+              <div className="rounded-2xl border border-indigo-400/15 bg-gradient-to-br from-[#141630] via-[#111224] to-[#0d0e1c] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.55)]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-indigo-300/90">
+                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {activeChord
+                          ? "Kunci Gitar Terdeteksi"
+                          : primarySingleString
+                            ? "Petikan Senar Tunggal"
+                            : "Status Deteksi"}
+                      </span>
+                    </div>
 
-                  {!activeChord && primarySingleString && (
-                    <span className="inline-flex items-center rounded-full bg-sky-500/15 border border-sky-400/40 px-3 py-1 font-mono text-xs font-semibold text-sky-200 tabular-nums">
-                      Senar {primarySingleString.stringNumber} (
-                      {primarySingleString.fret === 0
-                        ? "Open"
-                        : `Fret ${primarySingleString.fret}`}
-                      )
-                    </span>
-                  )}
-                </div>
-
-                <p className="mt-2 text-sm text-slate-300">
-                  {activeChord
-                    ? `${activeChord.fullName} · ${
-                        activeChord.isOpenPosition
-                          ? "Open Position"
-                          : "Barre Position"
-                      } · ${ringingStringCount} senar aktif`
-                    : primarySingleString
-                      ? `Nada tunggal pada Senar ${primarySingleString.stringNumber} (${
-                          primarySingleString.frequencyHz?.toFixed(1) ?? ""
-                        } Hz${
-                          primarySingleString.centsOff !== null
-                            ? ` · ${
-                                primarySingleString.centsOff >= 0 ? "+" : ""
-                              }${primarySingleString.centsOff} ct`
-                            : ""
-                        }) — petik >= 3 senar untuk mendeteksi kunci.`
-                      : isListening
-                        ? !isGated && topLiveCandidate
-                          ? `Menganalisis harmonik: kandidat ${topLiveCandidate.chord.name} (${topLiveCandidate.confidence}%)...`
-                          : "Diam / Menunggu petikan senar gitar Anda."
-                        : "Klik Mulai Deteksi atau pilih tombol Simulasi di bawah."}
-                </p>
-              </div>
-
-              {/* Susunan Nada Chord */}
-              <div className="flex flex-col sm:items-end gap-2">
-                <span className="text-[11px] uppercase tracking-wider text-slate-400">
-                  {activeChord ? "Susunan Nada" : "Nada Aktif"}
-                </span>
-                {activeChord ? (
-                  <div
-                    translate="no"
-                    className="notranslate flex flex-wrap gap-1.5"
-                  >
-                    {activeNotes.map((noteName, index) => (
+                    <div className="mt-2 flex flex-wrap items-baseline gap-3">
                       <span
-                        key={`${noteName}-${index}`}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs font-semibold border ${
-                          index === 0
-                            ? "bg-amber-400/15 border-amber-400/50 text-amber-300"
-                            : "bg-emerald-500/10 border-emerald-400/35 text-emerald-300"
+                        translate="no"
+                        className={`notranslate font-heading text-6xl sm:text-7xl font-bold tracking-tight tabular-nums leading-none ${
+                          activeChord
+                            ? "text-slate-50"
+                            : primarySingleString
+                              ? "text-sky-300"
+                              : "text-slate-600"
                         }`}
                       >
-                        {index === 0 && (
-                          <span className="text-[9px] uppercase text-amber-300/80">
-                            R
+                        {activeChord
+                          ? activeChord.name
+                          : primarySingleString
+                            ? primarySingleString.detectedNote
+                            : "—"}
+                      </span>
+
+                      {activeMatch && (
+                        <span className="inline-flex items-center rounded-full bg-emerald-500/15 border border-emerald-400/40 px-3 py-1 font-mono text-xs font-semibold text-emerald-300 tabular-nums">
+                          {activeMatch.confidence}% cocok
+                        </span>
+                      )}
+
+                      {!activeChord && primarySingleString && (
+                        <span className="inline-flex items-center rounded-full bg-sky-500/15 border border-sky-400/40 px-3 py-1 font-mono text-xs font-semibold text-sky-200 tabular-nums">
+                          Senar {primarySingleString.stringNumber} (
+                          {primarySingleString.fret === 0
+                            ? "Open"
+                            : `Fret ${primarySingleString.fret}`}
+                          )
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="mt-2 text-sm text-slate-300">
+                      {activeChord
+                        ? `${activeChord.fullName} · ${
+                            activeChord.isOpenPosition
+                              ? "Open Position"
+                              : "Barre Position"
+                          } · ${ringingStringCount} senar aktif`
+                        : primarySingleString
+                          ? `Nada tunggal pada Senar ${primarySingleString.stringNumber} (${
+                              primarySingleString.frequencyHz?.toFixed(1) ?? ""
+                            } Hz) — petik >= 3 senar untuk kunci penuh.`
+                          : isListening
+                            ? !isGated && topLiveCandidate
+                              ? `Menganalisis harmoni: kandidat ${topLiveCandidate.chord.name} (${topLiveCandidate.confidence}%)...`
+                              : "Diam / Menunggu petikan senar gitar Anda."
+                            : "Klik Mulai Deteksi atau pilih tombol Simulasi di bawah."}
+                    </p>
+                  </div>
+
+                  {/* Susunan Nada */}
+                  <div className="flex flex-col sm:items-end gap-2">
+                    <span className="text-[11px] uppercase tracking-wider text-slate-400">
+                      {activeChord ? "Susunan Nada" : "Nada Aktif"}
+                    </span>
+                    {activeChord ? (
+                      <div
+                        translate="no"
+                        className="notranslate flex flex-wrap gap-1.5"
+                      >
+                        {activeNotes.map((noteName, index) => (
+                          <span
+                            key={`${noteName}-${index}`}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs font-semibold border ${
+                              index === 0
+                                ? "bg-amber-400/15 border-amber-400/50 text-amber-300"
+                                : "bg-emerald-500/10 border-emerald-400/35 text-emerald-300"
+                            }`}
+                          >
+                            {index === 0 && (
+                              <span className="text-[9px] uppercase text-amber-300/80">
+                                R
+                              </span>
+                            )}
+                            {noteName}
                           </span>
-                        )}
-                        {noteName}
+                        ))}
+                      </div>
+                    ) : ringingStringCount > 0 ? (
+                      <div
+                        translate="no"
+                        className="notranslate flex flex-wrap gap-1.5"
+                      >
+                        {activeStrings
+                          .filter((s) => s.isRinging && s.detectedNote)
+                          .map((s) => (
+                            <span
+                              key={`ring-${s.stringNumber}`}
+                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs font-semibold bg-sky-500/15 border border-sky-400/40 text-sky-200"
+                            >
+                              <span className="text-[10px] text-sky-300/75">
+                                S{s.stringNumber}
+                              </span>
+                              {s.detectedNote}
+                            </span>
+                          ))}
+                      </div>
+                    ) : (
+                      <span className="font-mono text-xs text-slate-500">
+                        – · – · –
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Kandidat Terdekat */}
+                {candidates.length > 1 && activeChord && (
+                  <div className="mt-4 pt-3.5 border-t border-indigo-400/10 flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-slate-400 mr-1">
+                      Kandidat terdekat:
+                    </span>
+                    {candidates.slice(1, 4).map((cand) => (
+                      <span
+                        key={cand.chord.id}
+                        translate="no"
+                        className="notranslate inline-flex items-center gap-1.5 rounded-lg bg-[#0b0c1a] border border-slate-800 px-2.5 py-1 text-xs font-mono text-slate-300 tabular-nums"
+                      >
+                        <span className="font-semibold text-slate-200">
+                          {cand.chord.name}
+                        </span>
+                        <span className="text-slate-500">
+                          {cand.confidence}%
+                        </span>
                       </span>
                     ))}
                   </div>
-                ) : ringingStringCount > 0 ? (
-                  <div
-                    translate="no"
-                    className="notranslate flex flex-wrap gap-1.5"
-                  >
-                    {activeStrings
-                      .filter((s) => s.isRinging && s.detectedNote)
-                      .map((s) => (
-                        <span
-                          key={`ring-${s.stringNumber}`}
-                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs font-semibold bg-sky-500/15 border border-sky-400/40 text-sky-200"
+                )}
+
+                {/* Noise Gate & Input Gain Controls */}
+                <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-col gap-4">
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <label
+                          htmlFor="noise-gate-slider"
+                          className="inline-flex items-center gap-1.5 font-medium text-slate-200"
                         >
-                          <span className="text-[10px] text-sky-300/75">
-                            S{s.stringNumber}
+                          <Sliders
+                            className="h-3.5 w-3.5 text-indigo-400"
+                            aria-hidden="true"
+                          />
+                          Noise Gate
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleAutoCalibrateGate}
+                          disabled={!isListening}
+                          title="Sesuaikan Noise Gate otomatis +7 dB di atas suara ruangan saat diam"
+                          className="inline-flex items-center gap-1 rounded-md border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/20 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <Wand2 className="h-3 w-3" aria-hidden="true" />
+                          <span>
+                            {calibratedFeedback
+                              ? "Terkalibrasi!"
+                              : "Kalibrasi Sunyi"}
                           </span>
-                          {s.detectedNote}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+                        <span className="text-slate-400">
+                          Input:{" "}
+                          <span
+                            className={
+                              isGated && isListening
+                                ? "text-slate-400"
+                                : "text-emerald-300"
+                            }
+                          >
+                            {rmsDb <= -89 ? "-∞ dB" : `${rmsDb.toFixed(0)} dB`}
+                          </span>
                         </span>
-                      ))}
-                  </div>
-                ) : (
-                  <span className="font-mono text-xs text-slate-500">
-                    – · – · –
-                  </span>
-                )}
-              </div>
-            </div>
+                        <span className="text-slate-300">
+                          Gate:{" "}
+                          <span className="text-amber-300 font-semibold">
+                            {noiseGateDb} dB
+                          </span>
+                        </span>
+                      </div>
+                    </div>
 
-            {/* Kandidat Terdekat */}
-            {candidates.length > 1 && activeChord && (
-              <div className="mt-4 pt-3.5 border-t border-indigo-400/10 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] text-slate-400 mr-1">
-                  Kandidat terdekat:
-                </span>
-                {candidates.slice(1, 4).map((cand) => (
-                  <span
-                    key={cand.chord.id}
-                    translate="no"
-                    className="notranslate inline-flex items-center gap-1.5 rounded-lg bg-[#0b0c1a] border border-slate-800 px-2.5 py-1 text-xs font-mono text-slate-300 tabular-nums"
-                  >
-                    <span className="font-semibold text-slate-200">
-                      {cand.chord.name}
-                    </span>
-                    <span className="text-slate-500">{cand.confidence}%</span>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* Live Input Meter + Noise Gate + Auto-Kalibrasi + Input Gain */}
-            <div className="mt-5 pt-4 border-t border-slate-800/80 flex flex-col gap-4">
-              <div className="flex flex-col gap-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <label
-                      htmlFor="noise-gate-slider"
-                      className="inline-flex items-center gap-1.5 font-medium text-slate-200"
+                    <div
+                      aria-hidden="true"
+                      className="relative h-2.5 w-full rounded-full bg-[#090a16] border border-slate-800 overflow-hidden"
                     >
-                      <Sliders
-                        className="h-3.5 w-3.5 text-indigo-400"
-                        aria-hidden="true"
+                      <div
+                        style={{ width: `${meterPercent}%` }}
+                        className={`h-full rounded-full transition-all duration-75 motion-reduce:transition-none ${
+                          !isGated && rmsDb >= noiseGateDb
+                            ? "bg-gradient-to-r from-indigo-500 via-emerald-400 to-emerald-300"
+                            : "bg-slate-600"
+                        }`}
                       />
-                      Noise Gate
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleAutoCalibrateGate}
-                      disabled={!isListening}
-                      title="Otomatis sesuaikan Noise Gate +7 dB di atas suara ruangan saat diam"
-                      className="inline-flex items-center gap-1 rounded-md border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/20 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <Wand2 className="h-3 w-3" aria-hidden="true" />
-                      <span>
-                        {calibratedFeedback
-                          ? "Terkalibrasi!"
-                          : "Kalibrasi Sunyi"}
-                      </span>
-                    </button>
+                      <div
+                        style={{ left: `${gateMarkerPercent}%` }}
+                        className="absolute top-0 bottom-0 w-0.5 bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.9)]"
+                      />
+                    </div>
+
+                    <input
+                      id="noise-gate-slider"
+                      type="range"
+                      min={MIN_GATE_DB}
+                      max={MAX_GATE_DB}
+                      step={1}
+                      value={noiseGateDb}
+                      onChange={handleNoiseGateChange}
+                      aria-label="Atur ambang Noise Gate mikrofon dalam desibel"
+                      className="w-full accent-indigo-500 cursor-pointer h-2 rounded-lg bg-slate-800"
+                    />
                   </div>
 
-                  <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
-                    <span className="text-slate-400">
-                      Input:{" "}
-                      <span
-                        className={
-                          isGated && isListening
-                            ? "text-slate-400"
-                            : "text-emerald-300"
-                        }
+                  <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-800/60">
+                    <div className="flex items-center justify-between text-xs">
+                      <label
+                        htmlFor="input-gain-slider"
+                        className="inline-flex items-center gap-1.5 font-medium text-slate-300"
                       >
-                        {rmsDb <= -89 ? "-∞ dB" : `${rmsDb.toFixed(0)} dB`}
+                        <Gauge
+                          className="h-3.5 w-3.5 text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        Penguatan Mikrofon (Pre-Amp)
+                      </label>
+                      <span className="font-mono text-[11px] font-semibold text-emerald-300 tabular-nums">
+                        {inputGain.toFixed(1)}x
                       </span>
-                    </span>
-                    <span className="text-slate-300">
-                      Gate:{" "}
-                      <span className="text-amber-300 font-semibold">
-                        {noiseGateDb} dB
-                      </span>
-                    </span>
+                    </div>
+                    <input
+                      id="input-gain-slider"
+                      type="range"
+                      min={MIN_INPUT_GAIN}
+                      max={MAX_INPUT_GAIN}
+                      step={0.5}
+                      value={inputGain}
+                      onChange={handleInputGainChange}
+                      aria-label="Atur penguatan sinyal mikrofon"
+                      className="w-full accent-emerald-500 cursor-pointer h-2 rounded-lg bg-slate-800"
+                    />
                   </div>
                 </div>
-
-                <div
-                  aria-hidden="true"
-                  className="relative h-2.5 w-full rounded-full bg-[#090a16] border border-slate-800 overflow-hidden"
-                >
-                  <div
-                    style={{ width: `${meterPercent}%` }}
-                    className={`h-full rounded-full transition-all duration-75 motion-reduce:transition-none ${
-                      !isGated && rmsDb >= noiseGateDb
-                        ? "bg-gradient-to-r from-indigo-500 via-emerald-400 to-emerald-300"
-                        : "bg-slate-600"
-                    }`}
-                  />
-                  <div
-                    style={{ left: `${gateMarkerPercent}%` }}
-                    className="absolute top-0 bottom-0 w-0.5 bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.9)]"
-                  />
-                </div>
-
-                <input
-                  id="noise-gate-slider"
-                  type="range"
-                  min={MIN_GATE_DB}
-                  max={MAX_GATE_DB}
-                  step={1}
-                  value={noiseGateDb}
-                  onChange={handleNoiseGateChange}
-                  aria-label="Atur ambang Noise Gate mikrofon dalam desibel"
-                  className="w-full accent-indigo-500 cursor-pointer h-2 rounded-lg bg-slate-800"
-                />
-                <div className="flex justify-between text-[10px] text-slate-500">
-                  <span>Sangat Peka (-72 dB)</span>
-                  <span>Tahan Bising (-18 dB)</span>
-                </div>
               </div>
 
-              {/* Pre-Amp Input Gain Slider */}
-              <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-800/60">
-                <div className="flex items-center justify-between text-xs">
-                  <label
-                    htmlFor="input-gain-slider"
-                    className="inline-flex items-center gap-1.5 font-medium text-slate-300"
-                  >
-                    <Gauge
-                      className="h-3.5 w-3.5 text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    Penguatan Mikrofon (Pre-Amp)
-                  </label>
-                  <span className="font-mono text-[11px] font-semibold text-emerald-300 tabular-nums">
-                    {inputGain.toFixed(1)}x
-                  </span>
-                </div>
-                <input
-                  id="input-gain-slider"
-                  type="range"
-                  min={MIN_INPUT_GAIN}
-                  max={MAX_INPUT_GAIN}
-                  step={0.5}
-                  value={inputGain}
-                  onChange={handleInputGainChange}
-                  aria-label="Atur penguatan sinyal mikrofon"
-                  className="w-full accent-emerald-500 cursor-pointer h-2 rounded-lg bg-slate-800"
+              {/* 6-String Real-Time Detector */}
+              <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)]">
+                <StringMonitor
+                  strings={activeStrings}
+                  activeChord={activeChord}
+                  onSelectString={handleSimulateSingleString}
                 />
               </div>
             </div>
-          </div>
 
-          {/* 6-String Real-Time Detector Card */}
-          <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)]">
-            <StringMonitor
-              strings={activeStrings}
-              activeChord={activeChord}
-              onSelectString={handleSimulateSingleString}
-            />
-          </div>
-        </div>
-
-        {/* Right Column: Dynamic SVG Fretboard + Chroma Spectrum */}
-        <div className="lg:col-span-5 flex flex-col gap-6">
-          <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-100 font-heading">
-                  Diagram Fretboard Live
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Menyorot posisi jari &amp; senar yang aktif berbunyi
-                </p>
-              </div>
-              {activeChord && (
-                <span
-                  translate="no"
-                  className="notranslate rounded-lg border border-indigo-400/20 bg-[#0a0b18] px-2.5 py-1 font-mono text-xs text-slate-200 tracking-wider"
-                >
-                  {activeChord.frets.join(" ")}
-                </span>
-              )}
-            </div>
-
-            <div className="flex-1 flex items-center justify-center py-2">
-              <FretboardDiagram
-                chord={activeChord}
-                activeStrings={activeStrings}
-              />
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex-1">
-            <ChromaBars
-              chroma={chroma}
-              activeChord={activeChord}
-              isListening={isListening}
-              isSimulating={isSimulating}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Bottom Studio Rack: Progression History + No-Mic Chord Simulator */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Progression History */}
-        <div className="lg:col-span-5 rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-slate-100 font-heading">
-                Riwayat Progresi Chord
-              </h2>
-              <p className="text-xs text-slate-400">
-                Klik chord di riwayat untuk meninjau posisinya kembali
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleCopyProgression}
-                disabled={progression.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/20 bg-[#0b0c1a] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-indigo-500/15 hover:border-indigo-400/40 transition-colors duration-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-              >
-                {copiedProgression ? (
-                  <>
-                    <Check
-                      className="h-3.5 w-3.5 text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    <span className="text-emerald-300">Tersalin</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Salin</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setProgression([])}
-                disabled={progression.length === 0}
-                aria-label="Hapus riwayat progresi chord"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0c1a] px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-rose-300 hover:border-rose-500/40 transition-colors duration-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Hapus</span>
-              </button>
-            </div>
-          </div>
-
-          {progression.length === 0 ? (
-            <div className="flex-1 min-h-[120px] rounded-xl border border-dashed border-slate-800 bg-[#0a0b18]/70 flex items-center justify-center p-4 text-center">
-              <p className="text-xs text-slate-500">
-                Belum ada progresi terekam. Mainkan kunci secara berurutan atau klik
-                tombol Simulasi Chord.
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2 content-start">
-              {progression.map((item, idx) => {
-                const isSelected = activeChord?.id === item.chord.id;
-                return (
-                  <React.Fragment key={item.uid}>
-                    <button
-                      type="button"
-                      onClick={() => handleSimulateChord(item.chord, false)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-heading text-sm font-semibold border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                        isSelected
-                          ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-200"
-                          : "bg-[#0b0c1a] border-indigo-400/20 text-slate-200 hover:border-indigo-400/50 hover:bg-indigo-500/10"
-                      }`}
+            {/* Right Column: Live Fretboard + Chroma Spectrum */}
+            <div className="lg:col-span-5 flex flex-col gap-6">
+              <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-100 font-heading">
+                      Diagram Fretboard Live
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Menyorot posisi jari &amp; senar yang aktif berbunyi
+                    </p>
+                  </div>
+                  {activeChord && (
+                    <span
+                      translate="no"
+                      className="notranslate rounded-lg border border-indigo-400/20 bg-[#0a0b18] px-2.5 py-1 font-mono text-xs text-slate-200 tracking-wider"
                     >
-                      <span translate="no" className="notranslate">
-                        {item.chord.name}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {item.source === "mic" ? "MIC" : "SIM"}
-                      </span>
-                    </button>
-                    {idx < progression.length - 1 && (
-                      <span
-                        aria-hidden="true"
-                        className="text-slate-600 text-xs select-none"
-                      >
-                        →
-                      </span>
-                    )}
-                  </React.Fragment>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                      {activeChord.frets.join(" ")}
+                    </span>
+                  )}
+                </div>
 
-        {/* Chord Simulator Without Microphone */}
-        <div className="lg:col-span-7 rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 flex flex-col gap-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <Sparkles
-                  className="h-4 w-4 text-amber-400"
-                  aria-hidden="true"
-                />
-                <h2 className="text-base font-semibold text-slate-100 font-heading">
-                  Simulasi Chord &amp; Senar Tanpa Mikrofon
-                </h2>
+                <div className="flex-1 flex items-center justify-center py-2">
+                  <FretboardDiagram
+                    chord={activeChord}
+                    activeStrings={activeStrings}
+                  />
+                </div>
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Pilih chord di bawah atau klik salah satu baris pada Detektor 6 Senar untuk uji petikan
-              </p>
+
+              <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex-1">
+                <ChromaBars
+                  chroma={chroma}
+                  activeChord={activeChord}
+                  isListening={isListening}
+                  isSimulating={isSimulating}
+                />
+              </div>
             </div>
+          </section>
 
-            <button
-              type="button"
-              onClick={() => setIsAudioPreviewEnabled((prev) => !prev)}
-              aria-pressed={isAudioPreviewEnabled}
-              className={`inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg px-3 py-1.5 text-xs font-medium border transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                isAudioPreviewEnabled
-                  ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
-                  : "bg-[#0b0c1a] border-slate-800 text-slate-400"
-              }`}
-            >
-              {isAudioPreviewEnabled ? (
-                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>Suara Strum: {isAudioPreviewEnabled ? "Aktif" : "Mati"}</span>
-            </button>
-          </div>
-
-          {/* Quality Tabs */}
-          <div
-            role="tablist"
-            aria-label="Kategori kualitas chord simulasi"
-            className="flex flex-wrap gap-1.5"
-          >
-            {(["Populer", "Major", "Minor", "7th", "Min7"] as SimulatorTab[]).map(
-              (tab) => {
-                const active = simulatorTab === tab;
-                return (
+          {/* Bottom Studio Rack: Progression History + 108-Chord Simulator */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Progression History */}
+            <div className="lg:col-span-5 rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-100 font-heading">
+                    Riwayat Progresi Chord
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Klik chord di riwayat untuk meninjau posisinya kembali
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <button
-                    key={tab}
                     type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setSimulatorTab(tab)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                      active
-                        ? "bg-indigo-600 text-white"
-                        : "bg-[#0b0c1a] text-slate-400 border border-slate-800 hover:text-slate-200 hover:border-indigo-400/30"
-                    }`}
+                    onClick={handleCopyProgression}
+                    disabled={progression.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/20 bg-[#0b0c1a] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-indigo-500/15 hover:border-indigo-400/40 transition-colors duration-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
                   >
-                    {tab}
+                    {copiedProgression ? (
+                      <>
+                        <Check
+                          className="h-3.5 w-3.5 text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        <span className="text-emerald-300">Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Salin</span>
+                      </>
+                    )}
                   </button>
-                );
-              }
-            )}
-          </div>
+                  <button
+                    type="button"
+                    onClick={() => setProgression([])}
+                    disabled={progression.length === 0}
+                    aria-label="Hapus riwayat progresi chord"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0c1a] px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-rose-300 hover:border-rose-500/40 transition-colors duration-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Hapus</span>
+                  </button>
+                </div>
+              </div>
 
-          {/* Chord Buttons Grid */}
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-            {simulatorChords.map((chord) => {
-              const isSelected = activeChord?.id === chord.id && isSimulating;
-              return (
+              {progression.length === 0 ? (
+                <div className="flex-1 min-h-[120px] rounded-xl border border-dashed border-slate-800 bg-[#0a0b18]/70 flex items-center justify-center p-4 text-center">
+                  <p className="text-xs text-slate-500">
+                    Belum ada progresi terekam. Mainkan kunci secara berurutan atau
+                    klik tombol Simulasi Chord.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 content-start">
+                  {progression.map((item, idx) => {
+                    const isSelected = activeChord?.id === item.chord.id;
+                    return (
+                      <React.Fragment key={item.uid}>
+                        <button
+                          type="button"
+                          onClick={() => handleSimulateChord(item.chord, false)}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-heading text-sm font-semibold border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                            isSelected
+                              ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-200"
+                              : "bg-[#0b0c1a] border-indigo-400/20 text-slate-200 hover:border-indigo-400/50 hover:bg-indigo-500/10"
+                          }`}
+                        >
+                          <span translate="no" className="notranslate">
+                            {item.chord.name}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {item.source === "mic" ? "MIC" : "SIM"}
+                          </span>
+                        </button>
+                        {idx < progression.length - 1 && (
+                          <span
+                            aria-hidden="true"
+                            className="text-slate-600 text-xs select-none"
+                          >
+                            →
+                          </span>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 108-Chord Simulator */}
+            <div className="lg:col-span-7 rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 flex flex-col gap-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Sparkles
+                      className="h-4 w-4 text-amber-400"
+                      aria-hidden="true"
+                    />
+                    <h2 className="text-base font-semibold text-slate-100 font-heading">
+                      Kamus &amp; Simulasi 108 Kunci Gitar
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Pilih kategori kualitas chord untuk uji posisi jari, spektrum, dan bunyi
+                  </p>
+                </div>
+
                 <button
-                  key={chord.id}
                   type="button"
-                  onClick={() => handleSimulateChord(chord, true)}
-                  className={`rounded-xl px-3 py-2.5 text-left border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                    isSelected
-                      ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-100 shadow-[0_0_18px_rgba(34,197,94,0.2)]"
-                      : "bg-[#0b0c1a] border-slate-800/90 text-slate-200 hover:border-indigo-400/45 hover:bg-indigo-500/10"
+                  onClick={() => setIsAudioPreviewEnabled((prev) => !prev)}
+                  aria-pressed={isAudioPreviewEnabled}
+                  className={`inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg px-3 py-1.5 text-xs font-medium border transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                    isAudioPreviewEnabled
+                      ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
+                      : "bg-[#0b0c1a] border-slate-800 text-slate-400"
                   }`}
                 >
-                  <div
-                    translate="no"
-                    className="notranslate font-heading text-sm font-bold leading-tight"
-                  >
-                    {chord.name}
-                  </div>
-                  <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                    {chord.quality}
-                  </div>
+                  {isAudioPreviewEnabled ? (
+                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    Suara Strum: {isAudioPreviewEnabled ? "Aktif" : "Mati"}
+                  </span>
                 </button>
-              );
-            })}
-          </div>
-        </div>
-      </section>
+              </div>
+
+              {/* Quality Tabs */}
+              <div
+                role="tablist"
+                aria-label="Kategori kualitas chord simulasi"
+                className="flex flex-wrap gap-1.5"
+              >
+                {SIMULATOR_TABS.map((tab) => {
+                  const active = simulatorTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setSimulatorTab(tab)}
+                      className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                        active
+                          ? "bg-indigo-600 text-white"
+                          : "bg-[#0b0c1a] text-slate-400 border border-slate-800 hover:text-slate-200 hover:border-indigo-400/30"
+                      }`}
+                    >
+                      {tab === "5" ? "Power (5)" : tab}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Chord Buttons Grid */}
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                {simulatorChords.map((chord) => {
+                  const isSelected = activeChord?.id === chord.id && isSimulating;
+                  return (
+                    <button
+                      key={chord.id}
+                      type="button"
+                      onClick={() => handleSimulateChord(chord, true)}
+                      className={`rounded-xl px-3 py-2.5 text-left border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                        isSelected
+                          ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-100 shadow-[0_0_18px_rgba(34,197,94,0.2)]"
+                          : "bg-[#0b0c1a] border-slate-800/90 text-slate-200 hover:border-indigo-400/45 hover:bg-indigo-500/10"
+                      }`}
+                    >
+                      <div
+                        translate="no"
+                        className="notranslate font-heading text-sm font-bold leading-tight"
+                      >
+                        {chord.name}
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                        {chord.quality === "5" ? "Power 5" : chord.quality}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }
