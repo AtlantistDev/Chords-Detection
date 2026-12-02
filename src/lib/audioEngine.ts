@@ -201,12 +201,18 @@ function computeMedian(sortedValues: number[]): number {
  * pengurangan noise floor spektral (kebal derau ruangan/kipas saat diam),
  * dan tapis harmonik ke-3/ke-5 untuk menghasilkan 12-note chroma vector pada 75–1100 Hz.
  */
+export interface ChromaExtractionOptions {
+  minProminenceDb?: number;
+  minSnrDb?: number;
+}
+
 export function extractChromaFromSpectrum(
   freqData: Float32Array,
   sampleRate: number,
   fftSize: number = FFT_SIZE,
   minAbsolutePeakDb: number = -62,
-  ambientSpectrumDb?: Float32Array | null
+  ambientSpectrumDb?: Float32Array | null,
+  options?: ChromaExtractionOptions
 ): ChromaExtractionResult {
   const emptyChroma = new Array<number>(12).fill(0);
   const emptyBass = new Array<number>(12).fill(0);
@@ -264,9 +270,12 @@ export function extractChromaFromSpectrum(
   const medianFloorDb = computeMedian(bandDbValues);
   const prominenceDb = peakDb - medianFloorDb;
 
+  const minProminenceDb = options?.minProminenceDb ?? 13.0;
+  const minSnrDb = options?.minSnrDb ?? 11.0;
+
   // Tolak noise ruangan / kipas / hiss broadband.
   // Sinyal petikan gitar asli punya puncak harmonik tajam >= 13.0 dB di atas median spektrum.
-  if (prominenceDb < 13.0) {
+  if (prominenceDb < minProminenceDb) {
     return {
       chroma: emptyChroma,
       bassChroma: emptyBass,
@@ -326,7 +335,7 @@ export function extractChromaFromSpectrum(
     const exactDb = beta - 0.25 * (alpha - gamma) * delta;
     const snrDb = exactDb - referenceFloor;
 
-    if (snrDb < 11.0) continue;
+    if (snrDb < minSnrDb) continue;
 
     const signalAmp = Math.pow(10, exactDb / 20);
     const floorAmp = Math.pow(10, referenceFloor / 20);

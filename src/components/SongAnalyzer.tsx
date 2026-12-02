@@ -11,13 +11,16 @@ import {
   KeyRound,
   Pause,
   Play,
+  RotateCcw,
   Search,
   Sparkles,
   Timer,
   Upload,
+  Volume2,
 } from "lucide-react";
 import {
   alignChordsWithLyrics,
+  buildStructuredChordSections,
   formatChordSheetExport,
   formatTimeMMSS,
   LyricLine,
@@ -27,6 +30,7 @@ import {
 } from "@/lib/lyrics";
 import {
   analyzeAudioBuffer,
+  buildDemoSongAssets,
   Mp3Metadata,
   parseMp3Id3Metadata,
   SongAnalysisResult,
@@ -34,11 +38,203 @@ import {
 import {
   buildSimulatedChordStrings,
   createAudioContext,
+  playSimulatedChordStrum,
 } from "@/lib/audioEngine";
-import { buildSimulatedChroma } from "@/lib/chords";
+import {
+  buildSimulatedChroma,
+  ChordDefinition,
+  getChordNoteNames,
+  transposeChord,
+} from "@/lib/chords";
 import { FretboardDiagram } from "@/components/FretboardDiagram";
 import { ChromaBars } from "@/components/ChromaBars";
 import type { LrcSearchTrack } from "@/app/api/lyrics/route";
+
+function MiniChordBox({
+  chord,
+  label,
+  isSelected,
+  onClick,
+}: {
+  chord: ChordDefinition;
+  label: string;
+  isSelected: boolean;
+  onClick: () => void;
+}) {
+  const numericFrets = chord.frets.filter((f): f is number => typeof f === "number" && f > 0);
+  const minFret = numericFrets.length > 0 ? Math.min(...numericFrets) : 1;
+  const maxFret = numericFrets.length > 0 ? Math.max(...numericFrets) : 1;
+  const baseFret = maxFret <= 4 ? 1 : minFret;
+
+  const w = 78;
+  const h = 88;
+  const left = 16;
+  const right = 58;
+  const top = 16;
+  const bottom = 74;
+  const strGap = (right - left) / 5;
+  const fretGap = (bottom - top) / 4;
+
+  // Cek barre chord sederhana (>= 3 senar di fret paling rendah ketika tidak ada senar open/lebih rendah)
+  const lowestFretCount = chord.frets.filter((f) => f === baseFret).length;
+  const hasLowerFret = chord.frets.some((f) => typeof f === "number" && f < baseFret);
+  const showBarre = baseFret >= 2 && lowestFretCount >= 3 && !hasLowerFret;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`group flex flex-col items-center rounded-xl border p-2 transition-all cursor-pointer ${
+        isSelected
+          ? "border-[#5C3A21] bg-[#F7F3EC] ring-2 ring-[#784B2A]/25 shadow-sm"
+          : "border-stone-200 bg-white hover:border-[#92582F] hover:bg-[#FAF8F5]"
+      }`}
+    >
+      <span
+        translate="no"
+        className={`notranslate font-heading text-xs font-bold mb-0.5 ${
+          isSelected ? "text-[#5C3A21]" : "text-stone-900"
+        }`}
+      >
+        {label}
+      </span>
+
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-[74px] h-[82px]" aria-hidden="true">
+        {/* Penanda Fret Awal bila > 1 */}
+        {baseFret > 1 ? (
+          <text
+            x={right + 4}
+            y={top + fretGap * 0.65}
+            fontSize="9"
+            fontWeight="700"
+            fill="#78716C"
+            fontFamily="var(--font-mono), monospace"
+          >
+            {baseFret}fr
+          </text>
+        ) : (
+          <line
+            x1={left - 1}
+            y1={top}
+            x2={right + 1}
+            y2={top}
+            stroke="#1C1917"
+            strokeWidth="3"
+            strokeLinecap="round"
+          />
+        )}
+
+        {/* Garis Fret */}
+        {[0, 1, 2, 3, 4].map((fIdx) => {
+          const y = top + fIdx * fretGap;
+          return (
+            <line
+              key={`mf-${fIdx}`}
+              x1={left}
+              y1={y}
+              x2={right}
+              y2={y}
+              stroke="#D6D3D1"
+              strokeWidth="1"
+            />
+          );
+        })}
+
+        {/* Garis Senar */}
+        {[0, 1, 2, 3, 4, 5].map((sIdx) => {
+          const x = left + sIdx * strGap;
+          return (
+            <line
+              key={`ms-${sIdx}`}
+              x1={x}
+              y1={top}
+              x2={x}
+              y2={bottom}
+              stroke="#78716C"
+              strokeWidth="1"
+            />
+          );
+        })}
+
+        {/* Balok Barre jika perlu */}
+        {showBarre && (
+          <line
+            x1={left}
+            y1={top + fretGap * 0.5}
+            x2={right}
+            y2={top + fretGap * 0.5}
+            stroke="#5C3A21"
+            strokeWidth="5"
+            strokeLinecap="round"
+          />
+        )}
+
+        {/* Penanda X, O, dan Dot Jari */}
+        {chord.frets.map((fret, sIdx) => {
+          const x = left + sIdx * strGap;
+          if (fret === "x") {
+            return (
+              <text
+                key={`mx-${sIdx}`}
+                x={x}
+                y={top - 4}
+                textAnchor="middle"
+                fontSize="9"
+                fontWeight="700"
+                fill="#B91C1C"
+              >
+                ×
+              </text>
+            );
+          }
+          if (fret === 0) {
+            return (
+              <circle
+                key={`mo-${sIdx}`}
+                cx={x}
+                cy={top - 6}
+                r="2.6"
+                fill="none"
+                stroke="#57534E"
+                strokeWidth="1.2"
+              />
+            );
+          }
+          const relFret = fret - baseFret + 1;
+          if (relFret < 1 || relFret > 4) return null;
+          const cy = top + (relFret - 0.5) * fretGap;
+          return (
+            <circle
+              key={`md-${sIdx}`}
+              cx={x}
+              cy={cy}
+              r="3.8"
+              fill={isSelected ? "#5C3A21" : "#1C1917"}
+            />
+          );
+        })}
+
+        {/* Nomor fret bawah bila tidak ada finger map khusus */}
+        {chord.frets.map((fret, sIdx) => {
+          const x = left + sIdx * strGap;
+          return (
+            <text
+              key={`mfnum-${sIdx}`}
+              x={x}
+              y={bottom + 10}
+              textAnchor="middle"
+              fontSize="8"
+              fill="#78716C"
+              fontFamily="var(--font-mono), monospace"
+            >
+              {fret === "x" ? "x" : fret}
+            </text>
+          );
+        })}
+      </svg>
+    </button>
+  );
+}
 
 export function SongAnalyzer() {
   const [audioFileUrl, setAudioFileUrl] = useState<string | null>(null);
@@ -53,6 +249,7 @@ export function SongAnalyzer() {
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [sheetCapo, setSheetCapo] = useState<number>(0);
 
   const [lyricQuery, setLyricQuery] = useState<string>("");
   const [isSearchingLyrics, setIsSearchingLyrics] = useState<boolean>(false);
@@ -63,7 +260,15 @@ export function SongAnalyzer() {
   const [showLyricEditor, setShowLyricEditor] = useState<boolean>(false);
   const [copiedSheet, setCopiedSheet] = useState<boolean>(false);
 
+  // Chord yang diklik langsung oleh user (mis. klik Am -> langsung tampilkan diagram & bunyi Am)
+  const [inspectedChord, setInspectedChord] = useState<{
+    chord: ChordDefinition;
+    label: string;
+    timeSec?: number;
+  } | null>(null);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const previewAudioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lyricFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -81,6 +286,13 @@ export function SongAnalyzer() {
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = null;
+      }
+      if (previewAudioCtxRef.current) {
+        const ctx = previewAudioCtxRef.current;
+        previewAudioCtxRef.current = null;
+        if (ctx.state !== "closed") {
+          void ctx.close().catch(() => undefined);
+        }
       }
     };
   }, []);
@@ -152,13 +364,13 @@ export function SongAnalyzer() {
           setLyricSearchError(data.error);
         } else if (tracks.length === 0) {
           setLyricSearchError(
-            "Lirik tidak ditemukan untuk kata kunci tersebut. Coba ubah judul/artis atau tempel lirik secara manual."
+            "Lirik tidak ditemukan secara otomatis. Coba ubah kata kunci atau tempel lirik / chord sheet lewat tombol 'Tempel / Edit Lirik'."
           );
         }
       } catch {
         if (isMountedRef.current) {
           setLyricSearchError(
-            "Gagal terhubung ke pencarian lirik. Anda tetap dapat mengunggah file .lrc/.txt atau menempel lirik manual."
+            "Gagal terhubung ke pencarian lirik. Anda tetap dapat mengunggah .lrc/.txt atau menempel lirik manual."
           );
         }
       } finally {
@@ -170,40 +382,44 @@ export function SongAnalyzer() {
     [lyricQuery]
   );
 
-  const handleAudioFile = useCallback(
-    async (file: File) => {
+  const analyzeArrayBuffer = useCallback(
+    async (params: {
+      arrayBuffer: ArrayBuffer;
+      blobUrl: string;
+      displayFileName: string;
+      meta: Mp3Metadata;
+      presetLyrics?: string | null;
+      skipOnlineLookup?: boolean;
+    }) => {
       setAnalysisError(null);
       setAnalysis(null);
       setIsPlaying(false);
       setCurrentTime(0);
+      setInspectedChord(null);
+      setSheetCapo(0);
       setLyricResults([]);
       setLyricSearchError(null);
 
-      if (objectUrlRef.current) {
+      if (objectUrlRef.current && objectUrlRef.current !== params.blobUrl) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
-      const nextUrl = URL.createObjectURL(file);
-      objectUrlRef.current = nextUrl;
-      setAudioFileUrl(nextUrl);
-      setFileName(file.name);
+      objectUrlRef.current = params.blobUrl;
+      setAudioFileUrl(params.blobUrl);
+      setFileName(params.displayFileName);
+      setMetadata(params.meta);
+
+      const suggestedQuery = [params.meta.artist, params.meta.title]
+        .filter(Boolean)
+        .join(" ");
+      setLyricQuery(suggestedQuery);
 
       setIsAnalyzing(true);
-      setAnalysisProgress(2);
+      setAnalysisProgress(4);
 
       let decodeCtx: AudioContext | null = null;
       try {
-        const arrayBuffer = await file.arrayBuffer();
-        const meta = parseMp3Id3Metadata(arrayBuffer, file.name);
-        if (!isMountedRef.current) return;
-
-        setMetadata(meta);
-        const suggestedQuery = [meta.artist, meta.title]
-          .filter(Boolean)
-          .join(" ");
-        setLyricQuery(suggestedQuery);
-
         decodeCtx = createAudioContext();
-        const decoded = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+        const decoded = await decodeCtx.decodeAudioData(params.arrayBuffer.slice(0));
         if (!isMountedRef.current) return;
 
         const result = await analyzeAudioBuffer(decoded, (pct) => {
@@ -213,12 +429,13 @@ export function SongAnalyzer() {
 
         setAnalysis(result);
 
-        if (meta.embeddedLyrics) {
-          applyLyricsText(meta.embeddedLyrics, result.durationSec);
+        const seedLyrics = params.presetLyrics ?? params.meta.embeddedLyrics;
+        if (seedLyrics) {
+          applyLyricsText(seedLyrics, result.durationSec);
         } else {
           setLyricLines([]);
           setRawLyricEditor("");
-          if (suggestedQuery) {
+          if (!params.skipOnlineLookup && suggestedQuery) {
             void searchLyricsOnline(suggestedQuery);
           }
         }
@@ -239,6 +456,40 @@ export function SongAnalyzer() {
     },
     [applyLyricsText, searchLyricsOnline]
   );
+
+  const handleAudioFile = useCallback(
+    async (file: File) => {
+      const nextUrl = URL.createObjectURL(file);
+      const arrayBuffer = await file.arrayBuffer();
+      const meta = parseMp3Id3Metadata(arrayBuffer, file.name);
+      await analyzeArrayBuffer({
+        arrayBuffer,
+        blobUrl: nextUrl,
+        displayFileName: file.name,
+        meta,
+      });
+    },
+    [analyzeArrayBuffer]
+  );
+
+  const handleLoadDemoSong = async () => {
+    const demo = buildDemoSongAssets();
+    const arrayBuffer = await demo.wavBlob.arrayBuffer();
+    const nextUrl = URL.createObjectURL(demo.wavBlob);
+    await analyzeArrayBuffer({
+      arrayBuffer,
+      blobUrl: nextUrl,
+      displayFileName: demo.fileName,
+      meta: {
+        title: demo.title,
+        artist: demo.artist,
+        album: "QChords Demo",
+        embeddedLyrics: demo.lrcLyrics,
+      },
+      presetLyrics: demo.lrcLyrics,
+      skipOnlineLookup: true,
+    });
+  };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -314,6 +565,19 @@ export function SongAnalyzer() {
     });
   };
 
+  const handleInspectChord = (
+    chord: ChordDefinition,
+    label?: string,
+    timeSec?: number
+  ) => {
+    setInspectedChord({
+      chord,
+      label: label ?? chord.name,
+      timeSec,
+    });
+    playSimulatedChordStrum(chord.frets, previewAudioCtxRef, sheetCapo);
+  };
+
   const activeSegmentIndex = useMemo(() => {
     if (!analysis || analysis.segments.length === 0) return -1;
     return analysis.segments.findIndex(
@@ -325,13 +589,6 @@ export function SongAnalyzer() {
     activeSegmentIndex >= 0 && analysis
       ? analysis.segments[activeSegmentIndex]
       : null;
-
-  const nextSegment: SongChordSegment | null =
-    analysis &&
-    activeSegmentIndex >= 0 &&
-    activeSegmentIndex + 1 < analysis.segments.length
-      ? analysis.segments[activeSegmentIndex + 1]
-      : analysis?.segments[0] ?? null;
 
   const currentBeatInfo = useMemo(() => {
     if (!analysis || analysis.beatIntervalSec <= 0) {
@@ -347,8 +604,52 @@ export function SongAnalyzer() {
 
   const alignedLyrics = useMemo(() => {
     if (!analysis) return [];
-    return alignChordsWithLyrics(lyricLines, analysis.segments);
-  }, [analysis, lyricLines]);
+    return alignChordsWithLyrics(lyricLines, analysis.segments, sheetCapo);
+  }, [analysis, lyricLines, sheetCapo]);
+
+  const sheetSections = useMemo(() => {
+    if (!analysis) return [];
+    return buildStructuredChordSections(alignedLyrics, analysis.segments, sheetCapo);
+  }, [alignedLyrics, analysis, sheetCapo]);
+
+  // Daftar chord unik untuk galeri "CHORDS" (persis gambar referensi)
+  const uniqueSheetChords = useMemo(() => {
+    const map = new Map<string, { label: string; chord: ChordDefinition }>();
+    for (const sec of sheetSections) {
+      if (sec.kind === "instrumental") {
+        for (const c of sec.instrumentalChords) {
+          if (!map.has(c.chord.id)) {
+            map.set(c.chord.id, { label: c.label, chord: c.chord });
+          }
+        }
+      } else {
+        for (const line of sec.lines) {
+          for (const m of line.chords) {
+            if (!map.has(m.chord.id)) {
+              map.set(m.chord.id, { label: m.label, chord: m.chord });
+            }
+          }
+        }
+      }
+    }
+    if (map.size === 0 && analysis) {
+      for (const seg of analysis.segments) {
+        const transposed =
+          sheetCapo > 0 ? transposeChord(seg.chord, -sheetCapo) : seg.chord;
+        if (!map.has(transposed.id)) {
+          map.set(transposed.id, { label: transposed.name, chord: transposed });
+        }
+      }
+    }
+    return [...map.values()].slice(0, 12);
+  }, [analysis, sheetCapo, sheetSections]);
+
+  const activeSongDisplayChord = useMemo(() => {
+    if (!activeSegment) return null;
+    return sheetCapo > 0
+      ? transposeChord(activeSegment.chord, -sheetCapo)
+      : activeSegment.chord;
+  }, [activeSegment, sheetCapo]);
 
   const activeLyricIndex = useMemo(() => {
     return alignedLyrics.findIndex(
@@ -356,16 +657,30 @@ export function SongAnalyzer() {
     );
   }, [alignedLyrics, currentTime]);
 
-  const activeChord = activeSegment?.chord ?? null;
+  // Prioritaskan chord yang baru saja diklik user; bila tidak ada, ikuti lagu aktif
+  const shownChord =
+    inspectedChord?.chord ??
+    activeSongDisplayChord ??
+    uniqueSheetChords[0]?.chord ??
+    null;
+
+  const shownChordLabel =
+    inspectedChord?.label ?? shownChord?.name ?? "";
+
   const activeChroma = useMemo(() => {
-    if (activeChord) return buildSimulatedChroma(activeChord);
+    if (shownChord) return buildSimulatedChroma(shownChord);
     return analysis?.chromaProfile ?? new Array<number>(12).fill(0);
-  }, [activeChord, analysis]);
+  }, [analysis, shownChord]);
 
   const activeStrings = useMemo(() => {
-    if (!activeChord) return [];
-    return buildSimulatedChordStrings(activeChord);
-  }, [activeChord]);
+    if (!shownChord) return [];
+    return buildSimulatedChordStrings(shownChord, sheetCapo);
+  }, [sheetCapo, shownChord]);
+
+  const shownNotes = useMemo(
+    () => (shownChord ? getChordNoteNames(shownChord) : []),
+    [shownChord]
+  );
 
   const handleCopyChordSheet = async () => {
     if (!analysis) return;
@@ -373,8 +688,9 @@ export function SongAnalyzer() {
       title: metadata?.title || fileName || "Lagu MP3",
       artist: metadata?.artist,
       bpm: analysis.bpm,
-      keyLabel: analysis.keyLabel,
-      capo: analysis.capoRecommendation.capoFret,
+      tuning: analysis.tuningLabel,
+      keyLabel: analysis.shortKey,
+      capo: sheetCapo,
       alignedLyrics,
       segments: analysis.segments,
     });
@@ -389,7 +705,7 @@ export function SongAnalyzer() {
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Dropzone Upload MP3 / Audio */}
+      {/* Dropzone Upload MP3 / Audio + 1-Klik Demo */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -418,65 +734,81 @@ export function SongAnalyzer() {
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#F7F3EC] border border-[#E5DAC8] text-[#5C3A21]">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#EFE6D8] border border-[#DFD1BC] text-[#5C3A21]">
               <FileAudio className="h-6 w-6" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-stone-900 font-heading">
-                {fileName ? metadata?.title || fileName : "Analisis Lagu MP3 / Audio"}
+              <h2 className="font-heading text-base sm:text-lg font-semibold text-stone-900">
+                Generator Chord Sheet, Tuning &amp; Lirik dari MP3
               </h2>
-              <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
+              <p className="text-xs sm:text-sm text-stone-600 mt-0.5">
                 {fileName
-                  ? metadata?.artist
-                    ? `${metadata.artist} · ${fileName}`
-                    : fileName
-                  : "Unggah MP3, WAV, OGG, atau M4A untuk membaca progresi chord, BPM, nada dasar, saran Capo, dan lirik sinkron."}
+                  ? `${fileName}${metadata?.artist ? ` · ${metadata.artist}` : ""}`
+                  : "Seret file MP3 / WAV / M4A ke sini untuk mendeteksi Tuning, Key, Capo, Tempo, Lirik & bentuk diagram tiap kunci."}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isAnalyzing}
-            className="h-11 px-4 rounded-xl bg-[#5C3A21] hover:bg-[#4A2E1B] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-          >
-            <Upload className="h-4 w-4" aria-hidden="true" />
-            <span>{fileName ? "Ganti File Audio" : "Pilih File MP3 / Audio"}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleLoadDemoSong()}
+              disabled={isAnalyzing}
+              className="h-11 px-4 rounded-xl border border-stone-300 bg-[#FAF8F5] hover:bg-stone-100 text-stone-800 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles className="h-4 w-4 text-[#B45309]" aria-hidden="true" />
+              <span>Coba Lagu Demo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isAnalyzing}
+              className="h-11 px-5 rounded-xl bg-[#5C3A21] hover:bg-[#4A2E1B] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              <span>{isAnalyzing ? "Menganalisis..." : "Pilih File MP3"}</span>
+            </button>
+          </div>
         </div>
 
         {isAnalyzing && (
           <div className="mt-4 flex flex-col gap-1.5">
-            <div className="flex justify-between text-xs font-mono text-[#5C3A21]">
-              <span>Menganalisis spektrum FFT, tempo BPM, &amp; harmoni chord...</span>
+            <div className="flex items-center justify-between text-xs text-stone-600 font-mono">
+              <span>Mengekstrak tempo BPM, Key &amp; progresi chord lagu...</span>
               <span>{analysisProgress}%</span>
             </div>
             <div className="h-2 w-full rounded-full bg-stone-200 overflow-hidden">
               <div
                 style={{ width: `${analysisProgress}%` }}
-                className="h-full bg-gradient-to-r from-[#784B2A] to-[#2F6F4E] transition-all duration-150"
+                className="h-full bg-[#5C3A21] transition-all duration-150"
               />
             </div>
           </div>
         )}
 
         {analysisError && (
-          <p className="mt-3 text-xs text-[#B91C1C] font-medium">{analysisError}</p>
+          <p className="mt-3 text-xs sm:text-sm text-[#B91C1C]">
+            {analysisError}
+          </p>
         )}
       </div>
 
-      {analysis && audioFileUrl && (
-        <>
-          <audio
-            ref={audioRef}
-            src={audioFileUrl}
-            onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
-            onEnded={() => setIsPlaying(false)}
-          />
+      {audioFileUrl && (
+        <audio
+          ref={audioRef}
+          src={audioFileUrl}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          className="hidden"
+        />
+      )}
 
-          {/* Metrik Lagu */}
+      {analysis && (
+        <>
+          {/* Ringkasan Teknis Lagu */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl border border-stone-200 bg-white p-4 flex items-center gap-3 shadow-xs">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FDF6EC] text-[#B45309] border border-[#F0D9B5]">
@@ -501,7 +833,7 @@ export function SongAnalyzer() {
               </div>
               <div>
                 <div className="text-[11px] text-stone-500 uppercase tracking-wider">
-                  Nada Dasar
+                  Key &amp; Tuning
                 </div>
                 <div
                   translate="no"
@@ -510,7 +842,7 @@ export function SongAnalyzer() {
                   {analysis.keyLabel}
                 </div>
                 <div className="font-mono text-[10px] text-stone-500">
-                  Durasi {formatTimeMMSS(analysis.durationSec)}
+                  Tuning: {analysis.tuningLabel}
                 </div>
               </div>
             </div>
@@ -521,13 +853,13 @@ export function SongAnalyzer() {
               </div>
               <div>
                 <div className="text-[11px] text-stone-500 uppercase tracking-wider">
-                  Saran Capo
+                  Capo Sheet
                 </div>
                 <div className="font-heading text-xl font-bold text-stone-900">
-                  {analysis.capoRecommendation.scoreLabel}
+                  {sheetCapo === 0 ? "No capo" : `Fret ${sheetCapo}`}
                 </div>
                 <div className="font-mono text-[10px] text-stone-500 truncate max-w-[140px]">
-                  {analysis.capoRecommendation.openChordNames.slice(0, 4).join(", ")}
+                  Saran: {analysis.capoRecommendation.scoreLabel}
                 </div>
               </div>
             </div>
@@ -538,19 +870,19 @@ export function SongAnalyzer() {
               </div>
               <div>
                 <div className="text-[11px] text-stone-500 uppercase tracking-wider">
-                  Segmen Chord
+                  Durasi &amp; Kunci
                 </div>
                 <div className="font-heading text-xl font-bold text-stone-900 tabular-nums">
-                  {analysis.segments.length} bagian
+                  {uniqueSheetChords.length} chord unik
                 </div>
                 <div className="font-mono text-[10px] text-stone-500">
-                  Beat-synced 4/4
+                  {formatTimeMMSS(analysis.durationSec)} · {analysis.segments.length} segmen
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Player + Waveform + Timeline */}
+          {/* Player Audio + Waveform Scrubber */}
           <div className="rounded-2xl border border-stone-200 bg-white p-5 flex flex-col gap-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -651,68 +983,95 @@ export function SongAnalyzer() {
                 );
               })}
             </div>
+          </div>
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-xs text-stone-500">
-                <span>Timeline Progresi Chord (klik untuk lompat)</span>
-                {activeChord && (
-                  <span className="font-mono font-semibold text-[#2F6F4E]">
-                    Aktif: {activeChord.name}
-                    {nextSegment && nextSegment.id !== activeSegment?.id
-                      ? ` → Berikutnya: ${nextSegment.chord.name}`
-                      : ""}
+          {/* Galeri "CHORDS" Strip — Semua Kunci Unik + Mini Diagram Fretboard */}
+          {uniqueSheetChords.length > 0 && (
+            <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-heading text-xs font-bold uppercase tracking-widest text-stone-500">
+                    CHORDS
+                  </h3>
+                  <span className="text-xs text-stone-500">
+                    Klik salah satu chord (mis. <strong className="text-stone-800">{uniqueSheetChords[0]?.label}</strong>) untuk melihat bentuk jari &amp; mendengarkan bunyinya
                   </span>
+                </div>
+
+                {analysis.capoRecommendation.capoFret > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSheetCapo((prev) =>
+                        prev === analysis.capoRecommendation.capoFret
+                          ? 0
+                          : analysis.capoRecommendation.capoFret
+                      )
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                      sheetCapo === analysis.capoRecommendation.capoFret
+                        ? "bg-[#5C3A21] border-[#5C3A21] text-white"
+                        : "bg-amber-50 border-amber-200 text-[#B45309] hover:bg-amber-100"
+                    }`}
+                  >
+                    {sheetCapo === analysis.capoRecommendation.capoFret
+                      ? `Capo Fret ${sheetCapo} Aktif`
+                      : `Pakai Saran Capo (Fret ${analysis.capoRecommendation.capoFret})`}
+                  </button>
                 )}
               </div>
 
-              <div className="flex gap-1.5 overflow-x-auto pb-2">
-                {analysis.segments.map((seg, idx) => {
-                  const isCurrent = idx === activeSegmentIndex;
-                  return (
-                    <button
-                      key={seg.id}
-                      type="button"
-                      onClick={() => seekTo(seg.startTime)}
-                      className={`shrink-0 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
-                        isCurrent
-                          ? "bg-[#5C3A21] border-[#5C3A21] text-white"
-                          : "bg-[#FAF8F5] border-stone-200 text-stone-800 hover:border-[#92582F]"
-                      }`}
-                    >
-                      <div
-                        translate="no"
-                        className="notranslate font-heading text-sm font-bold"
-                      >
-                        {seg.chord.name}
-                      </div>
-                      <div
-                        className={`font-mono text-[10px] ${
-                          isCurrent ? "text-stone-200" : "text-stone-500"
-                        }`}
-                      >
-                        {formatTimeMMSS(seg.startTime)}
-                      </div>
-                    </button>
-                  );
-                })}
+              <div className="flex flex-wrap gap-2.5">
+                {uniqueSheetChords.map((item) => (
+                  <MiniChordBox
+                    key={`gallery-${item.chord.id}`}
+                    chord={item.chord}
+                    label={item.label}
+                    isSelected={shownChord?.id === item.chord.id}
+                    onClick={() => handleInspectChord(item.chord, item.label)}
+                  />
+                ))}
               </div>
-            </div>
-          </div>
+            </section>
+          )}
 
-          {/* Lirik + Fretboard */}
+          {/* Ultimate-Guitar Style Sheet (Kiri) + Inspector Bentuk Kunci (Kanan) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Sheet Chord & Lirik */}
             <div className="lg:col-span-7 rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 flex flex-col gap-4 shadow-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-[#784B2A]" aria-hidden="true" />
-                  <div>
-                    <h3 className="text-base font-semibold text-stone-900 font-heading">
-                      Lirik &amp; Chord Tersinkronisasi
-                    </h3>
-                    <p className="text-xs text-stone-500">
-                      Cari lirik .LRC, unggah file .lrc/.txt, atau tempel manual
-                    </p>
-                  </div>
+              {/* Bar Metadata Sheet: Tuning · Key · Capo */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-stone-200">
+                <div className="font-mono text-xs sm:text-sm text-stone-700 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    Tuning:{" "}
+                    <strong className="text-stone-900">
+                      {analysis.tuningLabel}
+                    </strong>
+                  </span>
+                  <span className="text-stone-400">·</span>
+                  <span>
+                    Key:{" "}
+                    <strong className="notranslate text-stone-900">
+                      {analysis.shortKey}
+                    </strong>
+                  </span>
+                  <span className="text-stone-400">·</span>
+                  <label className="inline-flex items-center gap-1">
+                    <span>Capo:</span>
+                    <select
+                      value={sheetCapo}
+                      onChange={(e) => setSheetCapo(Number(e.target.value))}
+                      aria-label="Pilih Capo pada Chord Sheet"
+                      className="rounded border border-stone-200 bg-[#FAF8F5] px-1.5 py-0.5 font-mono text-xs font-bold text-stone-900 cursor-pointer outline-none"
+                    >
+                      <option value={0}>No capo</option>
+                      {[1, 2, 3, 4, 5, 6, 7].map((f) => (
+                        <option key={f} value={f}>
+                          Fret {f}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -757,6 +1116,7 @@ export function SongAnalyzer() {
                 </div>
               </div>
 
+              {/* Cari Lirik Online */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -768,7 +1128,7 @@ export function SongAnalyzer() {
                   type="text"
                   value={lyricQuery}
                   onChange={(e) => setLyricQuery(e.target.value)}
-                  placeholder="Cari judul lagu & artis (mis. Sheila On 7 Dan)"
+                  placeholder="Cari lirik lagu & artis (mis. Sheila On 7 Dan)"
                   aria-label="Kata kunci pencarian lirik lagu"
                   className="flex-1 h-10 rounded-xl border border-stone-300 bg-[#FAF8F5] px-3 text-xs sm:text-sm text-stone-900 placeholder:text-stone-400 outline-none focus-visible:ring-2 focus-visible:ring-[#784B2A]"
                 />
@@ -789,7 +1149,7 @@ export function SongAnalyzer() {
               {lyricResults.length > 0 && (
                 <div className="rounded-xl border border-stone-200 bg-[#FAF8F5] p-2.5 flex flex-col gap-1.5 max-h-52 overflow-y-auto">
                   <span className="text-[11px] text-stone-500 px-1">
-                    Pilih lirik yang paling cocok:
+                    Pilih hasil lirik di bawah untuk disatukan dengan chord:
                   </span>
                   {lyricResults.map((track) => (
                     <button
@@ -824,11 +1184,14 @@ export function SongAnalyzer() {
 
               {showLyricEditor && (
                 <div className="rounded-xl border border-stone-200 bg-[#FAF8F5] p-3 flex flex-col gap-2">
+                  <p className="text-[11px] text-stone-600">
+                    Mendukung teks lirik biasa, format <code>.lrc</code> (<code>[00:14.50]</code>), atau format chord-di-atas-lirik (<code>[Verse]</code> / <code>A  E  F#m</code>).
+                  </p>
                   <textarea
-                    rows={5}
+                    rows={6}
                     value={rawLyricEditor}
                     onChange={(e) => setRawLyricEditor(e.target.value)}
-                    placeholder="Tempel lirik biasa atau format .lrc ([00:14.50] Baris lirik...) di sini"
+                    placeholder={`[Verse]\nA         E         F#m\nDi ujung jalan ini aku menunggu\n...`}
                     className="w-full rounded-lg border border-stone-300 bg-white p-2.5 text-xs text-stone-800 font-mono outline-none focus-visible:ring-2 focus-visible:ring-[#784B2A]"
                   />
                   <div className="flex justify-end gap-2">
@@ -840,128 +1203,265 @@ export function SongAnalyzer() {
                       }}
                       className="rounded-lg bg-[#2F6F4E] hover:bg-[#23563B] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                     >
-                      Terapkan ke Timeline
+                      Terapkan ke Chord Sheet
                     </button>
                   </div>
                 </div>
               )}
 
-              {alignedLyrics.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-stone-300 bg-[#FAF8F5] p-6 text-center text-xs text-stone-500">
-                  Belum ada lirik dimuat. Gunakan <strong>Cari Lirik</strong>,
-                  unggah <code>.lrc/.txt</code>, atau tempel lirik manual.
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2.5 max-h-[460px] overflow-y-auto pr-1">
-                  {alignedLyrics.map((line, idx) => {
-                    const isActive = idx === activeLyricIndex;
-                    return (
-                      <div
-                        key={line.id}
-                        className={`rounded-xl border px-3.5 py-2.5 transition-colors ${
-                          isActive
-                            ? "bg-[#F7F3EC] border-[#92582F]"
-                            : "bg-[#FAF8F5] border-stone-200 hover:border-stone-300"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => seekTo(line.startTime)}
-                            className="flex-1 text-left cursor-pointer"
-                          >
-                            {line.chords.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                                {line.chords.map((marker) => {
-                                  const isPlayingThisChord =
-                                    currentTime >= marker.timeSec &&
-                                    currentTime < marker.endTime;
-                                  return (
-                                    <span
-                                      key={`${line.id}-${marker.segmentId}`}
-                                      translate="no"
-                                      className={`notranslate rounded px-1.5 py-0.5 font-mono text-[11px] font-bold border ${
-                                        isPlayingThisChord
-                                          ? "bg-[#5C3A21] text-white border-[#5C3A21]"
-                                          : "bg-white text-[#5C3A21] border-[#D8CBB8]"
-                                      }`}
-                                    >
-                                      {marker.chord.name}
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            )}
-
-                            <p
-                              className={`text-sm leading-relaxed ${
-                                isActive
-                                  ? "text-stone-900 font-semibold"
-                                  : "text-stone-700"
-                              }`}
-                            >
-                              {line.text}
-                            </p>
-                          </button>
-
-                          <div className="shrink-0 flex flex-col items-end gap-1">
-                            <span className="font-mono text-[10px] text-stone-400">
-                              {formatTimeMMSS(line.startTime)}
-                            </span>
-                            {isPlaying && (
-                              <button
-                                type="button"
-                                onClick={() => handleStampLyricLine(idx)}
-                                title="Sesuaikan waktu baris ini ke posisi lagu sekarang"
-                                className="rounded bg-stone-200 hover:bg-[#5C3A21] px-1.5 py-0.5 font-mono text-[9px] text-stone-700 hover:text-white cursor-pointer"
-                              >
-                                Sync
-                              </button>
-                            )}
-                          </div>
-                        </div>
+              {/* Sheet Output: [Intro], [Verse], [Chorus] + Chord Clickable */}
+              <div className="rounded-xl border border-stone-200 bg-[#FAF8F5] p-4 sm:p-5 flex flex-col gap-5 max-h-[560px] overflow-y-auto font-mono">
+                {sheetSections.length === 0 ? (
+                  <div className="text-center text-xs text-stone-500 py-8 font-sans">
+                    Tidak ada segmen audio bermuatan harmoni pada file ini.
+                  </div>
+                ) : (
+                  sheetSections.map((section, sIdx) => (
+                    <div key={`${section.title}-${sIdx}`} className="flex flex-col gap-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-stone-500 tracking-wide">
+                          [{section.title}]
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => seekTo(section.startTime)}
+                          className="text-[10px] text-stone-400 hover:text-[#5C3A21] cursor-pointer"
+                        >
+                          {formatTimeMMSS(section.startTime)}
+                        </button>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+
+                      {section.kind === "instrumental" ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {section.instrumentalChords.map((c) => {
+                            const isSelected = inspectedChord?.chord.id === c.chord.id;
+                            const isPlayingSeg =
+                              currentTime >= c.startTime && currentTime < c.endTime;
+                            return (
+                              <button
+                                key={c.segmentId}
+                                type="button"
+                                onClick={() =>
+                                  handleInspectChord(c.chord, c.label, c.startTime)
+                                }
+                                className={`notranslate rounded px-2 py-1 text-xs font-bold border transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? "bg-[#5C3A21] text-white border-[#5C3A21] ring-2 ring-amber-400/50"
+                                    : isPlayingSeg
+                                      ? "bg-[#2F6F4E] text-white border-[#2F6F4E]"
+                                      : "bg-white text-stone-900 border-stone-300 hover:border-[#5C3A21] hover:bg-amber-50"
+                                }`}
+                              >
+                                {c.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-3">
+                          {section.lines.map((line) => {
+                            const isLineActive =
+                              alignedLyrics[activeLyricIndex]?.id === line.id;
+
+                            return (
+                              <div
+                                key={line.id}
+                                className={`rounded-lg px-2.5 py-1.5 transition-colors ${
+                                  isLineActive ? "bg-[#EFE7DA]" : "hover:bg-white/70"
+                                }`}
+                              >
+                                {/* Baris Chord di Atas Lirik */}
+                                {line.chords.length > 0 && (
+                                  <div className="relative h-6 w-full mb-0.5 select-none">
+                                    {line.chords.map((marker, mIdx) => {
+                                      const isClicked =
+                                        inspectedChord?.chord.id === marker.chord.id;
+                                      const isLiveSeg =
+                                        currentTime >= marker.timeSec &&
+                                        currentTime < marker.endTime;
+                                      // Pastikan jarak antar lencana minimal tidak saling menumpuk
+                                      const clampedLeft = Math.min(
+                                        90,
+                                        Math.max(mIdx * 10, Math.round(marker.ratio * 84))
+                                      );
+                                      return (
+                                        <button
+                                          key={`${line.id}-${marker.segmentId}`}
+                                          type="button"
+                                          style={{ left: `${clampedLeft}%` }}
+                                          onClick={() =>
+                                            handleInspectChord(
+                                              marker.chord,
+                                              marker.label,
+                                              marker.timeSec
+                                            )
+                                          }
+                                          title={`Klik untuk lihat bentuk kunci ${marker.label}`}
+                                          className={`notranslate absolute top-0 rounded px-1.5 py-0.5 text-[11px] font-bold border transition-colors cursor-pointer ${
+                                            isClicked
+                                              ? "bg-[#5C3A21] text-white border-[#5C3A21] z-10 shadow-xs"
+                                              : isLiveSeg
+                                                ? "bg-[#2F6F4E] text-white border-[#2F6F4E] z-10"
+                                                : "bg-stone-200/80 text-stone-900 border-stone-300 hover:bg-[#5C3A21] hover:text-white"
+                                          }`}
+                                        >
+                                          {marker.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {/* Baris Teks Lirik (Klik untuk lompat waktu) */}
+                                <div className="flex items-center justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => seekTo(line.startTime)}
+                                    className={`text-left text-xs sm:text-sm leading-snug cursor-pointer ${
+                                      isLineActive
+                                        ? "text-stone-900 font-bold"
+                                        : "text-stone-800"
+                                    }`}
+                                  >
+                                    {line.text || "—"}
+                                  </button>
+
+                                  {isPlaying && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStampLyricLine(line.index)
+                                      }
+                                      title="Sync waktu baris ini ke detik lagu sekarang"
+                                      className="shrink-0 rounded bg-stone-200 hover:bg-[#5C3A21] px-1.5 py-0.5 text-[9px] text-stone-700 hover:text-white cursor-pointer"
+                                    >
+                                      Sync
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
 
-            <div className="lg:col-span-5 flex flex-col gap-6">
-              <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 shadow-xs">
-                <div className="flex items-center justify-between gap-2 mb-3">
+            {/* Panel Kanan Sticky: Inspektur Bentuk Kunci (muncul saat klik Am/dll atau ikuti lagu) */}
+            <div className="lg:col-span-5 lg:sticky lg:top-24 flex flex-col gap-6">
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 shadow-xs flex flex-col gap-4">
+                <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-base font-semibold text-stone-900 font-heading">
-                      Chord Aktif Lagu
+                    <div className="flex items-center gap-2">
+                      <FileText
+                        className="h-4 w-4 text-[#784B2A]"
+                        aria-hidden="true"
+                      />
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#784B2A]">
+                        {inspectedChord
+                          ? "Bentuk Kunci Pilihan Anda"
+                          : "Kunci Gitar Aktif"}
+                      </span>
+                    </div>
+                    <h3
+                      translate="no"
+                      className="notranslate font-heading text-3xl font-bold text-stone-900 mt-1"
+                    >
+                      {shownChord ? shownChordLabel : "—"}
                     </h3>
-                    <p className="text-xs text-stone-500">
-                      {activeChord
-                        ? `${activeChord.fullName} (${activeSegment?.confidence ?? 0}% cocok)`
-                        : "Putar lagu atau klik chord pada timeline"}
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      {shownChord
+                        ? `${shownChord.fullName} · ${
+                            shownChord.isOpenPosition ? "Open Position" : "Barre Position"
+                          }`
+                        : "Klik kunci mana saja pada lirik atau galeri CHORDS"}
                     </p>
                   </div>
-                  {activeChord && (
-                    <span
-                      translate="no"
-                      className="notranslate font-heading text-3xl font-bold text-[#5C3A21]"
+
+                  {inspectedChord && (
+                    <button
+                      type="button"
+                      onClick={() => setInspectedChord(null)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-[#FAF8F5] hover:bg-stone-100 px-2.5 py-1.5 text-[11px] font-semibold text-stone-700 cursor-pointer"
                     >
-                      {activeChord.name}
-                    </span>
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      <span>Ikuti Lagu</span>
+                    </button>
                   )}
                 </div>
 
+                {shownChord && (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F5] border border-stone-200 px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-semibold uppercase text-stone-500 mr-1">
+                          Nada:
+                        </span>
+                        {shownNotes.map((note, idx) => (
+                          <span
+                            key={`${note}-${idx}`}
+                            className={`notranslate rounded px-2 py-0.5 font-mono text-xs font-semibold border ${
+                              idx === 0
+                                ? "bg-amber-50 border-amber-300 text-[#B45309]"
+                                : "bg-emerald-50 border-emerald-200 text-[#2F6F4E]"
+                            }`}
+                          >
+                            {note}
+                          </span>
+                        ))}
+                      </div>
+
+                      <span className="font-mono text-xs font-semibold text-stone-700">
+                        {shownChord.frets.join(" ")}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playSimulatedChordStrum(
+                            shownChord.frets,
+                            previewAudioCtxRef,
+                            sheetCapo
+                          )
+                        }
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#5C3A21] hover:bg-[#4A2E1B] px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Bunyikan Kunci {shownChordLabel}</span>
+                      </button>
+
+                      {inspectedChord?.timeSec !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => seekTo(inspectedChord.timeSec!)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-[#FAF8F5] hover:bg-stone-100 px-3 py-2 text-xs font-semibold text-stone-800 cursor-pointer"
+                        >
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Putar Bagian Ini</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+
                 <FretboardDiagram
-                  chord={activeChord}
+                  chord={shownChord}
                   activeStrings={activeStrings}
+                  capoFret={sheetCapo}
                 />
               </div>
 
               <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 shadow-xs">
                 <ChromaBars
                   chroma={activeChroma}
-                  activeChord={activeChord}
+                  activeChord={shownChord}
                   isListening={false}
-                  isSimulating={Boolean(activeChord)}
+                  isSimulating={Boolean(shownChord)}
                 />
               </div>
             </div>

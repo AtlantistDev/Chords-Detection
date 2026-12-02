@@ -32,6 +32,8 @@ export interface SongAnalysisResult {
   firstBeatOffsetSec: number;
   beats: number[];
   keyLabel: string;
+  shortKey: string;
+  tuningLabel: string;
   capoRecommendation: CapoRecommendation;
   segments: SongChordSegment[];
   waveformPeaks: number[];
@@ -119,12 +121,15 @@ export function parseTitleArtistFromFilename(filename: string): {
 } {
   const base = filename
     .replace(/\.[^/.]+$/, "")
+    .replace(/^(?:y2mate\.com|snapsave\.app|spotidown\.com|ssstik\.io)\s*[-–_]?\s*/i, "")
+    .replace(/^\d{1,2}\s*[.\-_)]\s*/, "")
     .replace(/\[.*?\]|\(.*?\)/g, " ")
+    .replace(/\b(?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics|lirik|hd|hq|mp3|320kbps|128kbps)\b/gi, " ")
     .replace(/_/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  const parts = base.split(/\s+-\s+/);
+  const parts = base.split(/\s+[-–]\s+/);
   if (parts.length >= 2) {
     return {
       artist: parts[0].trim(),
@@ -515,6 +520,49 @@ function buildWaveformPeaks(mono: Float32Array, bins: number = 140): number[] {
   return peaks.map((p) => Math.max(0.06, p / maxPeak));
 }
 
+function computeDensePolyphonicChroma(
+  re: Float32Array,
+  im: Float32Array,
+  sampleRate: number,
+  fftSize: number
+): { chroma: number[]; bassChroma: number[]; hasSignal: boolean } {
+  const chroma = new Array<number>(12).fill(0);
+  const bassChroma = new Array<number>(12).fill(0);
+  const binHz = sampleRate / fftSize;
+  const minBin = Math.max(2, Math.floor(75 / binHz));
+  const maxBin = Math.min(fftSize / 2 - 1, Math.ceil(1250 / binHz));
+
+  let totalEnergy = 0;
+  for (let b = minBin; b <= maxBin; b += 1) {
+    const power = (re[b] * re[b] + im[b] * im[b]) / (fftSize * fftSize);
+    if (power <= 1e-10) continue;
+    const freq = b * binHz;
+    const midiFloat = 69 + 12 * Math.log2(freq / 440);
+    const midi = Math.round(midiFloat);
+    const dist = Math.abs(midiFloat - midi);
+    if (dist > 0.42) continue;
+
+    const pc = ((midi % 12) + 12) % 12;
+    const weight = Math.sqrt(power) * (1 - dist);
+    chroma[pc] += weight;
+    totalEnergy += weight;
+    if (freq <= 240) {
+      bassChroma[pc] += weight;
+    }
+  }
+
+  if (totalEnergy <= 1e-5) {
+    return { chroma, bassChroma, hasSignal: false };
+  }
+  const maxC = Math.max(...chroma, 1e-9);
+  const maxB = Math.max(...bassChroma, 1e-9);
+  return {
+    chroma: chroma.map((v) => v / maxC),
+    bassChroma: bassChroma.map((v) => v / maxB),
+    hasSignal: true,
+  };
+}
+
 /**
  * Menganalisis keseluruhan AudioBuffer (MP3/WAV/OGG) untuk menghasilkan tempo BPM,
  * beat grid, nada dasar, saran Capo, waveform, dan timeline chord per bar secara sinkron.
@@ -579,17 +627,23 @@ export async function analyzeAudioBuffer(
       dbSpectrum,
       sampleRate,
       FFT_SIZE,
-      -92
+      -88,
+      null,
+      { minProminenceDb: 4.5, minSnrDb: 4.0 }
     );
 
-    if (extracted.hasSignal) {
+    const activeFrame = extracted.hasSignal
+      ? extracted
+      : computeDensePolyphonicChroma(re, im, sampleRate, FFT_SIZE);
+
+    if (activeFrame.hasSignal) {
       frameChromas.push({
         timeSec: centerSec,
-        chroma: extracted.chroma,
-        bassChroma: extracted.bassChroma,
+        chroma: activeFrame.chroma,
+        bassChroma: activeFrame.bassChroma,
       });
       for (let c = 0; c < 12; c += 1) {
-        globalChroma[c] += extracted.chroma[c];
+        globalChroma[c] += activeFrame.chroma[c];
       }
     } else {
       frameChromas.push({
@@ -635,9 +689,9 @@ export async function analyzeAudioBuffer(
     const maxB = Math.max(...avgBass);
     const normBass = maxB > 0 ? avgBass.map((v) => v / maxB) : avgBass;
 
-    const match = matchChord(normChroma, 0.56, normBass);
+    const match = matchChord(normChroma, 0.5, normBass);
     const best = match.bestMatch ?? match.topCandidates[0] ?? null;
-    if (!best || best.score < 0.52) continue;
+    if (!best || best.score < 0.45) continue;
 
     const startTime = i * subStepSec;
     const endTime = Math.min(durationSec, (i + 2) * subStepSec);
@@ -695,7 +749,11 @@ export async function analyzeAudioBuffer(
 
   const maxGlobal = Math.max(...globalChroma, 1e-6);
   const chromaProfile = globalChroma.map((v) => v / maxGlobal);
-  const { keyLabel } = detectSongKey(chromaProfile);
+  const keyInfo = detectSongKey(chromaProfile);
+  const shortKey =
+    keyInfo.mode === "Minor"
+      ? `${DISPLAY_ROOT_NAMES[keyInfo.root]}m`
+      : DISPLAY_ROOT_NAMES[keyInfo.root];
   const capoRecommendation = recommendCapo(mergedSegments);
 
   onProgress?.(100);
@@ -707,11 +765,134 @@ export async function analyzeAudioBuffer(
     beatIntervalSec: tempo.beatIntervalSec,
     firstBeatOffsetSec: tempo.firstBeatOffsetSec,
     beats: tempo.beats,
-    keyLabel,
+    keyLabel: keyInfo.keyLabel,
+    shortKey,
+    tuningLabel: "E A D G B E",
     capoRecommendation,
     segments: mergedSegments,
     waveformPeaks,
     chromaProfile,
+  };
+}
+
+/**
+ * Membuat file audio demo akustik WAV (Key E: A - E - F#m - D - C#m - E - A) beserta lirik LRC
+ * untuk menguji ekstraksi chord, tempo, Key, Capo, dan sheet interaktif dalam 1 klik.
+ */
+export function buildDemoSongAssets(): {
+  wavBlob: Blob;
+  fileName: string;
+  title: string;
+  artist: string;
+  lrcLyrics: string;
+} {
+  const sampleRate = 22050;
+  const openMidis = [40, 45, 50, 55, 59, 64];
+  const progression: Array<{ chordId: string; beats: number }> = [
+    { chordId: "A", beats: 2 },
+    { chordId: "E", beats: 2 },
+    { chordId: "F#m", beats: 2 },
+    { chordId: "D", beats: 2 },
+    { chordId: "C#m", beats: 2 },
+    { chordId: "E", beats: 2 },
+    { chordId: "D", beats: 2 },
+    { chordId: "A", beats: 2 },
+    { chordId: "A", beats: 2 },
+    { chordId: "E", beats: 2 },
+    { chordId: "F#m", beats: 2 },
+    { chordId: "D", beats: 2 },
+    { chordId: "E", beats: 2 },
+    { chordId: "A", beats: 2 },
+    { chordId: "D", beats: 2 },
+    { chordId: "C#m", beats: 2 },
+    { chordId: "G", beats: 2 },
+    { chordId: "E", beats: 2 },
+    { chordId: "D", beats: 2 },
+    { chordId: "E", beats: 2 },
+    { chordId: "A", beats: 4 },
+  ];
+
+  const bpm = 104;
+  const beatSec = 60 / bpm;
+  const totalBeats = progression.reduce((acc, item) => acc + item.beats, 0);
+  const durationSec = totalBeats * beatSec;
+  const totalSamples = Math.floor(durationSec * sampleRate);
+  const samples = new Float32Array(totalSamples);
+
+  let cursorBeat = 0;
+  for (const step of progression) {
+    const chord = CHORD_BY_ID[step.chordId] ?? CHORD_BY_ID["A"];
+    const startSec = cursorBeat * beatSec;
+    const segDurSec = step.beats * beatSec;
+    const startSample = Math.floor(startSec * sampleRate);
+    const segSamples = Math.min(
+      totalSamples - startSample,
+      Math.floor(segDurSec * sampleRate)
+    );
+
+    chord.frets.forEach((fret, stringIdx) => {
+      if (fret === "x") return;
+      const midi = openMidis[stringIdx] + fret;
+      const f0 = 440 * Math.pow(2, (midi - 69) / 12);
+      const strumDelay = Math.floor(stringIdx * 0.012 * sampleRate);
+
+      for (let i = strumDelay; i < segSamples; i += 1) {
+        const t = (i - strumDelay) / sampleRate;
+        const env = Math.min(1, t / 0.008) * Math.exp(-t * 2.1);
+        const wave =
+          Math.sin(2 * Math.PI * f0 * t) +
+          0.45 * Math.sin(2 * Math.PI * f0 * 2 * t) +
+          0.2 * Math.sin(2 * Math.PI * f0 * 3 * t);
+        samples[startSample + i] += 0.085 * env * wave;
+      }
+    });
+
+    cursorBeat += step.beats;
+  }
+
+  // Encode ke PCM 16-bit mono WAV
+  const buffer = new ArrayBuffer(44 + totalSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + totalSamples * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, totalSamples * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < totalSamples; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, Math.round(clamped * 32767), true);
+    offset += 2;
+  }
+
+  const lrcLyrics = `[00:00.00] [Intro]
+[00:04.60] [Verse]
+[00:04.62] Di ujung jalan ini menanti senja
+[00:09.23] Alunan suara hati mengulas jejak
+[00:13.85] [Chorus]
+[00:13.86] Kembalikan hangatnya kisah kita di sini
+[00:18.46] Agar semua nada terasa abadi selamanya`;
+
+  return {
+    wavBlob: new Blob([buffer], { type: "audio/wav" }),
+    fileName: "QChords Demo - Lagu Akustik (Key E).wav",
+    title: "Lagu Akustik Demo (Key E)",
+    artist: "QChords Studio",
+    lrcLyrics,
   };
 }
 
