@@ -28,6 +28,7 @@ import {
   QUICK_PICK_CHORDS,
   buildSimulatedChroma,
   getChordNoteNames,
+  transposeChord,
 } from "@/lib/chords";
 import {
   AudioInputDeviceInfo,
@@ -130,7 +131,10 @@ export function ChordDetector() {
 
   const [chroma, setChroma] = useState<number[]>(EMPTY_CHROMA);
   const [activeMatch, setActiveMatch] = useState<ChordCandidate | null>(null);
+  const [shapeMatch, setShapeMatch] = useState<ChordCandidate | null>(null);
   const [candidates, setCandidates] = useState<ChordCandidate[]>([]);
+  const [capoFret, setCapoFret] = useState<number>(0);
+  const capoRef = useRef<number>(0);
   const [activeStrings, setActiveStrings] = useState<StringDetectionInfo[]>(() =>
     createIdleStrings()
   );
@@ -230,7 +234,7 @@ export function ChordDetector() {
 
   const stopMicrophone = useCallback(() => {
     releaseAudioResources();
-    stabilizerRef.current.reset();
+    stabilizerRef.current.reset(capoRef.current);
     lastLockedIdRef.current = null;
     zeroSignalStartRef.current = null;
     setIsListening(false);
@@ -240,8 +244,11 @@ export function ChordDetector() {
     setIsGated(true);
     setIsSustaining(false);
     setZeroSignalWarning("none");
-    setActiveStrings(createIdleStrings());
-    setTunerReading(detectPerStringTuner([], lockedStringRef.current));
+    setShapeMatch(null);
+    setActiveStrings(createIdleStrings(capoRef.current));
+    setTunerReading(
+      detectPerStringTuner([], lockedStringRef.current, capoRef.current)
+    );
   }, [releaseAudioResources]);
 
   const refreshDevices = useCallback(async () => {
@@ -323,7 +330,7 @@ export function ChordDetector() {
       }
 
       releaseAudioResources();
-      stabilizerRef.current.reset();
+      stabilizerRef.current.reset(capoRef.current);
       lastLockedIdRef.current = null;
       zeroSignalStartRef.current = null;
 
@@ -332,10 +339,13 @@ export function ChordDetector() {
       setZeroSignalWarning("none");
       setIsSimulating(false);
       setActiveMatch(null);
+      setShapeMatch(null);
       setCandidates([]);
       setChroma(EMPTY_CHROMA);
-      setActiveStrings(createIdleStrings());
-      setTunerReading(detectPerStringTuner([], lockedStringRef.current));
+      setActiveStrings(createIdleStrings(capoRef.current));
+      setTunerReading(
+        detectPerStringTuner([], lockedStringRef.current, capoRef.current)
+      );
 
       let ctx: AudioContext | null = null;
       try {
@@ -447,15 +457,16 @@ export function ChordDetector() {
             hasSignal: analysis.hasSignal,
             timestampMs: now,
             lockedStringIndex: lockedStringRef.current,
+            capoFret: capoRef.current,
           });
 
-          const nextLockedId = stabilized.lockedMatch?.chord.id ?? null;
+          const nextLockedId = stabilized.shapeMatch?.chord.id ?? null;
           const lockChanged = nextLockedId !== lastLockedIdRef.current;
 
           if (lockChanged) {
             lastLockedIdRef.current = nextLockedId;
-            if (stabilized.lockedMatch) {
-              appendToProgression(stabilized.lockedMatch.chord, "mic");
+            if (stabilized.shapeMatch) {
+              appendToProgression(stabilized.shapeMatch.chord, "mic");
             }
           }
 
@@ -466,6 +477,7 @@ export function ChordDetector() {
             setIsSustaining(stabilized.isSustaining);
             setChroma(stabilized.displayChroma);
             setActiveMatch(stabilized.lockedMatch);
+            setShapeMatch(stabilized.shapeMatch);
             setCandidates(stabilized.topCandidates);
             setActiveStrings(stabilized.activeStrings);
             setTunerReading(stabilized.tunerReading);
@@ -567,12 +579,29 @@ export function ChordDetector() {
     setLockedStringIndex(idx);
     lockedStringRef.current = idx;
     if (!isListening) {
-      setTunerReading(detectPerStringTuner([], idx));
+      setTunerReading(detectPerStringTuner([], idx, capoRef.current));
+    }
+  };
+
+  const handleCapoChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextCapo = Number(event.target.value);
+    setCapoFret(nextCapo);
+    capoRef.current = nextCapo;
+    lastLockedIdRef.current = null;
+    if (!isListening) {
+      setActiveStrings(createIdleStrings(nextCapo));
+      setTunerReading(detectPerStringTuner([], lockedStringRef.current, nextCapo));
+    }
+    if (activeMatch) {
+      setShapeMatch({
+        ...activeMatch,
+        chord: transposeChord(activeMatch.chord, -nextCapo),
+      });
     }
   };
 
   const handleSimulateChord = (
-    chord: ChordDefinition,
+    shapeChord: ChordDefinition,
     recordHistory: boolean = true
   ) => {
     if (isListening || isStarting) {
@@ -585,29 +614,39 @@ export function ChordDetector() {
     setIsGated(false);
     setIsSustaining(false);
 
-    const simChroma = buildSimulatedChroma(chord);
+    const currentCapo = capoRef.current;
+    const concertChord = transposeChord(shapeChord, currentCapo);
+    const simChroma = buildSimulatedChroma(concertChord);
     const result = matchChord(simChroma);
-    const simStrings = buildSimulatedChordStrings(chord);
+    const simStrings = buildSimulatedChordStrings(shapeChord, currentCapo);
+
+    const concertCand: ChordCandidate = result.bestMatch ?? {
+      chord: concertChord,
+      similarity: 0.99,
+      score: 0.99,
+      confidence: 99,
+    };
 
     setChroma(simChroma);
     setRmsDb(rmsToDbfs(0.055));
     setActiveStrings(simStrings);
-    setActiveMatch(
-      result.bestMatch ?? {
-        chord,
-        similarity: 0.99,
-        score: 0.99,
-        confidence: 99,
-      }
-    );
+    setActiveMatch(concertCand);
+    setShapeMatch({
+      ...concertCand,
+      chord: shapeChord,
+    });
     setCandidates(result.topCandidates);
 
     if (recordHistory) {
-      appendToProgression(chord, "sim");
+      appendToProgression(shapeChord, "sim");
     }
 
     if (isAudioPreviewEnabled) {
-      playSimulatedChordStrum(chord.frets, previewAudioCtxRef);
+      playSimulatedChordStrum(
+        shapeChord.frets,
+        previewAudioCtxRef,
+        currentCapo
+      );
     }
   };
 
@@ -625,12 +664,15 @@ export function ChordDetector() {
     setIsGated(false);
     setIsSustaining(false);
 
+    const currentCapo = capoRef.current;
     const { strings, chroma: singleChroma } = buildSimulatedSingleString(
       stringIndex,
-      fret
+      fret,
+      currentCapo
     );
     const simString = strings[stringIndex];
     setActiveMatch(null);
+    setShapeMatch(null);
     setCandidates([]);
     setChroma(singleChroma);
     setActiveStrings(strings);
@@ -650,7 +692,7 @@ export function ChordDetector() {
     });
 
     if (isAudioPreviewEnabled) {
-      playSingleStringPluck(stringIndex, fret, previewAudioCtxRef);
+      playSingleStringPluck(stringIndex, fret, previewAudioCtxRef, currentCapo);
     }
   };
 
@@ -681,8 +723,10 @@ export function ChordDetector() {
     return CHORD_DICTIONARY.filter((c) => c.quality === simulatorTab);
   }, [simulatorTab]);
 
-  const activeChord = activeMatch?.chord ?? null;
-  const activeNotes = activeChord ? getChordNoteNames(activeChord) : [];
+  const concertChord = activeMatch?.chord ?? null;
+  const activeChord =
+    (capoFret > 0 ? shapeMatch?.chord : concertChord) ?? concertChord;
+  const activeNotes = concertChord ? getChordNoteNames(concertChord) : [];
   const meterPercent = dbToMeterPercent(rmsDb);
   const gateMarkerPercent = dbToMeterPercent(noiseGateDb);
   const topLiveCandidate = candidates[0] ?? null;
@@ -865,21 +909,45 @@ export function ChordDetector() {
           </div>
 
           {studioMode !== "mp3" && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-slate-400">
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/25 bg-[#0a0b18] px-2.5 py-1">
+                <label
+                  htmlFor="capo-select"
+                  className="font-semibold text-amber-300"
+                >
+                  Capo:
+                </label>
+                <select
+                  id="capo-select"
+                  value={capoFret}
+                  onChange={handleCapoChange}
+                  className="bg-transparent text-slate-100 font-mono text-[11px] outline-none cursor-pointer"
+                >
+                  <option value={0} className="bg-[#0a0b18]">
+                    Off (0)
+                  </option>
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((fret) => (
+                    <option key={fret} value={fret} className="bg-[#0a0b18]">
+                      Fret {fret}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <span className="inline-flex items-center gap-1.5">
                 <Radio className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
                 {isListening
                   ? usedFallbackAudio
                     ? "Mode Standar Browser"
-                    : "Raw Guitar Mode (EC/NS/AGC Nonaktif)"
+                    : "Raw Guitar Mode"
                   : `FFT ${FFT_SIZE} · ${MIN_ANALYSIS_FREQ_HZ}–${MAX_ANALYSIS_FREQ_HZ} Hz`}
               </span>
-              <span className="inline-flex items-center gap-1.5">
+              <span className="hidden sm:inline-flex items-center gap-1.5">
                 <ShieldCheck
                   className="h-3.5 w-3.5 text-emerald-400"
                   aria-hidden="true"
                 />
-                Anti-Noise Saat Diam
+                Anti-Noise
               </span>
               {isListening && (
                 <button
@@ -971,6 +1039,7 @@ export function ChordDetector() {
           reading={tunerReading}
           activeStrings={activeStrings}
           lockedStringIndex={lockedStringIndex}
+          capoFret={capoFret}
           onSelectLockedString={handleSelectLockedString}
           onPlayReferenceTone={handleSimulateSingleString}
           isListening={isListening}
@@ -1019,6 +1088,15 @@ export function ChordDetector() {
                       {activeMatch && (
                         <span className="inline-flex items-center rounded-full bg-emerald-500/15 border border-emerald-400/40 px-3 py-1 font-mono text-xs font-semibold text-emerald-300 tabular-nums">
                           {activeMatch.confidence}% cocok
+                        </span>
+                      )}
+
+                      {capoFret > 0 && activeChord && concertChord && (
+                        <span
+                          translate="no"
+                          className="notranslate inline-flex items-center rounded-full bg-amber-500/15 border border-amber-400/45 px-3 py-1 font-mono text-xs font-semibold text-amber-200"
+                        >
+                          Capo {capoFret} · Nada Asli {concertChord.name}
                         </span>
                       )}
 
@@ -1281,6 +1359,7 @@ export function ChordDetector() {
                   <FretboardDiagram
                     chord={activeChord}
                     activeStrings={activeStrings}
+                    capoFret={capoFret}
                   />
                 </div>
               </div>
@@ -1288,7 +1367,7 @@ export function ChordDetector() {
               <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 shadow-[0_18px_45px_rgba(3,4,15,0.45)] flex-1">
                 <ChromaBars
                   chroma={chroma}
-                  activeChord={activeChord}
+                  activeChord={concertChord}
                   isListening={isListening}
                   isSimulating={isSimulating}
                 />

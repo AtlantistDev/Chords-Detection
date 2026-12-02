@@ -384,6 +384,23 @@ export function getChordNoteNames(chord: ChordDefinition): string[] {
 }
 
 /**
+ * Mentranspose chord sejumlah semitone (mis. -capoFret untuk mendapatkan
+ * bentuk kunci relatif terhadap Capo dari nada konser yang terdengar).
+ */
+export function transposeChord(
+  chord: ChordDefinition,
+  semitones: number
+): ChordDefinition {
+  const normalizedShift = ((semitones % 12) + 12) % 12;
+  if (normalizedShift === 0) return chord;
+
+  const targetRoot = (chord.root + normalizedShift) % 12;
+  const suffix = chord.name.slice(chord.rootName.length);
+  const targetId = `${DISPLAY_ROOT_NAMES[targetRoot]}${suffix}`;
+  return CHORD_BY_ID[targetId] ?? chord;
+}
+
+/**
  * Menghasilkan vektor chroma realistis (0..1) untuk simulasi chord tanpa mikrofon.
  */
 export function buildSimulatedChroma(chord: ChordDefinition): number[] {

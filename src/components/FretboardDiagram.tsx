@@ -11,6 +11,7 @@ import { StringDetectionInfo } from "@/lib/audioEngine";
 interface FretboardDiagramProps {
   chord: ChordDefinition | null;
   activeStrings?: StringDetectionInfo[];
+  capoFret?: number;
 }
 
 // Pitch class (0..11) untuk senar terbuka standar: E2(4), A2(9), D3(2), G3(7), B3(11), E4(4)
@@ -21,6 +22,7 @@ const STRING_STROKE_WIDTHS = [2.6, 2.2, 1.8, 1.45, 1.15, 0.95] as const;
 export function FretboardDiagram({
   chord,
   activeStrings = [],
+  capoFret = 0,
 }: FretboardDiagramProps) {
   const stringCount = 6;
   const visibleFrets = 5;
@@ -37,7 +39,6 @@ export function FretboardDiagram({
     ? activeStrings.filter((s) => s.isRinging && typeof s.fret === "number")
     : [];
 
-  // Tentukan posisi fret awal dinamis untuk chord barre atau petikan senar di fret tinggi
   let startFret = 1;
   if (chord) {
     const positiveFrets = chord.frets.filter(
@@ -79,7 +80,7 @@ export function FretboardDiagram({
   const soundedNoteNames = chord
     ? chord.frets.map((fret, idx) => {
         if (fret === "x") return "–";
-        const pc = (OPEN_STRING_PITCH_CLASSES[idx] + fret) % 12;
+        const pc = (OPEN_STRING_PITCH_CLASSES[idx] + capoFret + fret) % 12;
         return DISPLAY_ROOT_NAMES[pc];
       })
     : STANDARD_TUNING.map((_, idx) => {
@@ -98,7 +99,9 @@ export function FretboardDiagram({
           role="img"
           aria-label={
             chord
-              ? `Diagram fretboard kunci gitar ${chord.fullName}`
+              ? `Diagram fretboard kunci gitar ${chord.fullName}${
+                  capoFret > 0 ? ` dengan Capo di fret ${capoFret}` : ""
+                }`
               : hasAnyLiveString
                 ? "Diagram fretboard menampilkan senar aktif yang sedang dipetik"
                 : "Diagram fretboard gitar kosong menunggu kunci"
@@ -114,6 +117,11 @@ export function FretboardDiagram({
               <stop offset="0%" stopColor="#e2e8f0" />
               <stop offset="50%" stopColor="#f8fafc" />
               <stop offset="100%" stopColor="#cbd5e1" />
+            </linearGradient>
+            <linearGradient id="capoClamp" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#d97706" />
+              <stop offset="50%" stopColor="#fbbf24" />
+              <stop offset="100%" stopColor="#d97706" />
             </linearGradient>
           </defs>
 
@@ -131,13 +139,13 @@ export function FretboardDiagram({
 
           {/* Inlay titik penanda fret gitar (fret 3, 5, 7, 9, 12) */}
           {Array.from({ length: visibleFrets }, (_, i) => {
-            const actualFret = startFret + i;
-            if (![3, 5, 7, 9, 12].includes(actualFret)) return null;
+            const actualFret = startFret + i + capoFret;
+            if (![3, 5, 7, 9, 12, 15].includes(actualFret)) return null;
             const cy = topPad + (i + 0.5) * fretHeight;
             const cx = leftPad + boardWidth / 2;
             return (
               <circle
-                key={`inlay-${actualFret}`}
+                key={`inlay-${actualFret}-${i}`}
                 cx={cx}
                 cy={cy}
                 r={5.5}
@@ -146,23 +154,48 @@ export function FretboardDiagram({
             );
           })}
 
-          {/* Penanda posisi fret (mis. 3fr, 6fr) saat posisi non-open */}
-          {!showNut && (
+          {/* Penanda posisi fret atau badge Capo */}
+          {capoFret > 0 && showNut ? (
+            <text
+              x={leftPad - 14}
+              y={topPad + 4}
+              textAnchor="end"
+              className="notranslate fill-amber-400 font-mono text-[10px] font-bold"
+            >
+              C{capoFret}
+            </text>
+          ) : !showNut ? (
             <text
               x={leftPad - 16}
               y={topPad + fretHeight * 0.5 + 4}
               textAnchor="end"
               className="notranslate fill-amber-400 font-mono text-[12px] font-semibold"
             >
-              {startFret}fr
+              {startFret + capoFret}fr
             </text>
-          )}
+          ) : null}
 
-          {/* Garis fret horizontal */}
+          {/* Garis fret horizontal / Nut / Capo Clamp */}
           {Array.from({ length: visibleFrets + 1 }, (_, i) => {
             const y = getFretLineY(i);
             const isTopNut = i === 0 && showNut;
             if (isTopNut) {
+              if (capoFret > 0) {
+                return (
+                  <g key={`capo-nut-${i}`}>
+                    <rect
+                      x={leftPad - 9}
+                      y={y - 5}
+                      width={boardWidth + 18}
+                      height={10}
+                      rx={5}
+                      fill="url(#capoClamp)"
+                      stroke="#090914"
+                      strokeWidth={1.2}
+                    />
+                  </g>
+                );
+              }
               return (
                 <rect
                   key={`fret-${i}`}
@@ -203,11 +236,10 @@ export function FretboardDiagram({
             const isRootStr =
               chord !== null &&
               liveStr?.pitchClass !== null &&
-              liveStr?.pitchClass === chord.root;
+              liveStr?.pitchClass === (chord.root + capoFret) % 12;
 
             return (
               <g key={`string-${idx}`}>
-                {/* Halo cahaya getaran senar saat aktif berbunyi */}
                 {isRinging && (
                   <line
                     x1={x}
@@ -254,7 +286,7 @@ export function FretboardDiagram({
             );
           })}
 
-          {/* Penanda senar terbuka (O) dan senar mute (X) di atas nut saat ada chord */}
+          {/* Penanda senar terbuka (O) dan senar mute (X) di atas nut/capo */}
           {chord &&
             chord.frets.map((fret, idx) => {
               const x = getStringX(idx);
@@ -322,7 +354,7 @@ export function FretboardDiagram({
               return null;
             })}
 
-          {/* Penanda senar terbuka (O) & titik fret saat mode petik senar tunggal (tanpa chord) */}
+          {/* Penanda senar terbuka (O) & titik fret saat mode petik senar tunggal */}
           {!chord &&
             activeStrings.map((liveStr, idx) => {
               if (!liveStr.isRinging || liveStr.fret === null) return null;
@@ -450,7 +482,7 @@ export function FretboardDiagram({
               );
             })}
 
-          {/* Label nama senar & nada yang dibunyikan di bawah papan fret */}
+          {/* Label nama senar & nada aktual yang dibunyikan */}
           {STANDARD_TUNING.map((stringName, idx) => {
             const x = getStringX(idx);
             const fretVal = chord?.frets[idx];
@@ -461,6 +493,11 @@ export function FretboardDiagram({
               chord &&
               typeof fretVal === "number" &&
               (OPEN_STRING_PITCH_CLASSES[idx] + fretVal) % 12 === chord.root;
+
+            const openDisplay =
+              capoFret === 0
+                ? stringName
+                : DISPLAY_ROOT_NAMES[(OPEN_STRING_PITCH_CLASSES[idx] + capoFret) % 12];
 
             return (
               <g key={`label-${idx}`}>
@@ -476,7 +513,7 @@ export function FretboardDiagram({
                         : "notranslate fill-slate-400 font-mono text-[11px] font-medium"
                   }
                 >
-                  {stringName}
+                  {openDisplay}
                 </text>
                 <text
                   x={x}
@@ -498,7 +535,6 @@ export function FretboardDiagram({
                 >
                   {soundedNoteNames[idx]}
                 </text>
-                {/* Titik indikator senar berbunyi */}
                 <circle
                   cx={x}
                   cy={topPad + boardHeight + 51}
@@ -550,6 +586,11 @@ export function FretboardDiagram({
           <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
           Senar Bunyi
         </span>
+        {capoFret > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-amber-300 font-mono">
+            Capo Fr {capoFret}
+          </span>
+        )}
         <span className="inline-flex items-center gap-1.5 font-mono">
           <span className="text-rose-400 font-semibold">X</span> Mute
         </span>
