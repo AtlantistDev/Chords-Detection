@@ -54,7 +54,6 @@ export function SongAnalyzer() {
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // Lirik & Pencarian LRC
   const [lyricQuery, setLyricQuery] = useState<string>("");
   const [isSearchingLyrics, setIsSearchingLyrics] = useState<boolean>(false);
   const [lyricSearchError, setLyricSearchError] = useState<string | null>(null);
@@ -86,7 +85,6 @@ export function SongAnalyzer() {
     };
   }, []);
 
-  // Sinkronkan currentTime 60fps saat MP3 diputar
   useEffect(() => {
     if (!isPlaying) {
       if (rafRef.current !== null) {
@@ -205,7 +203,6 @@ export function SongAnalyzer() {
         setLyricQuery(suggestedQuery);
 
         decodeCtx = createAudioContext();
-        // Salin buffer karena decodeAudioData memisahkan kepemilikan ArrayBuffer
         const decoded = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
         if (!isMountedRef.current) return;
 
@@ -221,7 +218,6 @@ export function SongAnalyzer() {
         } else {
           setLyricLines([]);
           setRawLyricEditor("");
-          // Otomatis cari lirik sinkron jika judul tersedia
           if (suggestedQuery) {
             void searchLyricsOnline(suggestedQuery);
           }
@@ -295,7 +291,6 @@ export function SongAnalyzer() {
     }
   };
 
-  // Tandai timestamp baris lirik secara manual saat musik diputar (Tap-Sync)
   const handleStampLyricLine = (lineIndex: number) => {
     setLyricLines((prev) => {
       const updated = prev.map((line, idx) => {
@@ -409,8 +404,8 @@ export function SongAnalyzer() {
         }}
         className={`rounded-2xl border-2 border-dashed p-5 sm:p-6 transition-colors ${
           isDragging
-            ? "border-emerald-400 bg-emerald-500/10"
-            : "border-indigo-400/25 bg-[#111224] hover:border-indigo-400/45"
+            ? "border-[#5C3A21] bg-[#F7F3EC]"
+            : "border-stone-300 bg-white hover:border-[#92582F]"
         }`}
       >
         <input
@@ -423,19 +418,19 @@ export function SongAnalyzer() {
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-300">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#F7F3EC] border border-[#E5DAC8] text-[#5C3A21]">
               <FileAudio className="h-6 w-6" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-100 font-heading">
+              <h2 className="text-base font-semibold text-stone-900 font-heading">
                 {fileName ? metadata?.title || fileName : "Analisis Lagu MP3 / Audio"}
               </h2>
-              <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-sm text-stone-500 mt-0.5">
                 {fileName
                   ? metadata?.artist
                     ? `${metadata.artist} · ${fileName}`
                     : fileName
-                  : "Unggah file MP3, WAV, OGG, atau M4A untuk mendeteksi progresi chord, tempo BPM, nada dasar, saran Capo, dan lirik sinkron."}
+                  : "Unggah MP3, WAV, OGG, atau M4A untuk membaca progresi chord, BPM, nada dasar, saran Capo, dan lirik sinkron."}
               </p>
             </div>
           </div>
@@ -444,35 +439,33 @@ export function SongAnalyzer() {
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={isAnalyzing}
-            className="h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            className="h-11 px-4 rounded-xl bg-[#5C3A21] hover:bg-[#4A2E1B] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
             <span>{fileName ? "Ganti File Audio" : "Pilih File MP3 / Audio"}</span>
           </button>
         </div>
 
-        {/* Progress Analisis FFT */}
         {isAnalyzing && (
           <div className="mt-4 flex flex-col gap-1.5">
-            <div className="flex justify-between text-xs font-mono text-indigo-200">
+            <div className="flex justify-between text-xs font-mono text-[#5C3A21]">
               <span>Menganalisis spektrum FFT, tempo BPM, &amp; harmoni chord...</span>
               <span>{analysisProgress}%</span>
             </div>
-            <div className="h-2 w-full rounded-full bg-[#090a16] overflow-hidden border border-slate-800">
+            <div className="h-2 w-full rounded-full bg-stone-200 overflow-hidden">
               <div
                 style={{ width: `${analysisProgress}%` }}
-                className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-150"
+                className="h-full bg-gradient-to-r from-[#784B2A] to-[#2F6F4E] transition-all duration-150"
               />
             </div>
           </div>
         )}
 
         {analysisError && (
-          <p className="mt-3 text-xs text-rose-300 font-medium">{analysisError}</p>
+          <p className="mt-3 text-xs text-[#B91C1C] font-medium">{analysisError}</p>
         )}
       </div>
 
-      {/* Ringkasan Tempo BPM, Nada Dasar, Capo, & Player Audio */}
       {analysis && audioFileUrl && (
         <>
           <audio
@@ -483,88 +476,88 @@ export function SongAnalyzer() {
             onEnded={() => setIsPlaying(false)}
           />
 
-          {/* Kartu Metrik Lagu (BPM, Nada Dasar, Capo, Jumlah Chord) */}
+          {/* Metrik Lagu */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-4 flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300 border border-amber-400/30">
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 flex items-center gap-3 shadow-xs">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FDF6EC] text-[#B45309] border border-[#F0D9B5]">
                 <Timer className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 uppercase tracking-wider">
+                <div className="text-[11px] text-stone-500 uppercase tracking-wider">
                   Tempo / BPM
                 </div>
-                <div className="font-heading text-xl font-bold text-slate-50 tabular-nums">
+                <div className="font-heading text-xl font-bold text-stone-900 tabular-nums">
                   {analysis.bpm} BPM
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">
+                <div className="font-mono text-[10px] text-stone-500">
                   Bar {currentBeatInfo.bar} · Ketuk {currentBeatInfo.beatInBar}/4
                 </div>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-4 flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 flex items-center gap-3 shadow-xs">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF3ED] text-[#2F6F4E] border border-[#CFE3D6]">
                 <KeyRound className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 uppercase tracking-wider">
+                <div className="text-[11px] text-stone-500 uppercase tracking-wider">
                   Nada Dasar
                 </div>
                 <div
                   translate="no"
-                  className="notranslate font-heading text-xl font-bold text-slate-50"
+                  className="notranslate font-heading text-xl font-bold text-stone-900"
                 >
                   {analysis.keyLabel}
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">
+                <div className="font-mono text-[10px] text-stone-500">
                   Durasi {formatTimeMMSS(analysis.durationSec)}
                 </div>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-4 flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-300 border border-sky-400/30">
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 flex items-center gap-3 shadow-xs">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F7F3EC] text-[#5C3A21] border border-[#E5DAC8]">
                 <Sparkles className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 uppercase tracking-wider">
+                <div className="text-[11px] text-stone-500 uppercase tracking-wider">
                   Saran Capo
                 </div>
-                <div className="font-heading text-xl font-bold text-slate-50">
+                <div className="font-heading text-xl font-bold text-stone-900">
                   {analysis.capoRecommendation.scoreLabel}
                 </div>
-                <div className="font-mono text-[10px] text-slate-400 truncate max-w-[140px]">
+                <div className="font-mono text-[10px] text-stone-500 truncate max-w-[140px]">
                   {analysis.capoRecommendation.openChordNames.slice(0, 4).join(", ")}
                 </div>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-4 flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 flex items-center gap-3 shadow-xs">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-stone-100 text-stone-700 border border-stone-200">
                 <Disc3 className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
-                <div className="text-[11px] text-slate-400 uppercase tracking-wider">
+                <div className="text-[11px] text-stone-500 uppercase tracking-wider">
                   Segmen Chord
                 </div>
-                <div className="font-heading text-xl font-bold text-slate-50 tabular-nums">
+                <div className="font-heading text-xl font-bold text-stone-900 tabular-nums">
                   {analysis.segments.length} bagian
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">
+                <div className="font-mono text-[10px] text-stone-500">
                   Beat-synced 4/4
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Interactive Waveform + Playback Controls + Live Beat Pulser */}
-          <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 flex flex-col gap-4">
+          {/* Player + Waveform + Timeline */}
+          <div className="rounded-2xl border border-stone-200 bg-white p-5 flex flex-col gap-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={handleTogglePlay}
-                  className="h-11 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
+                  className="h-11 px-5 rounded-xl bg-[#2F6F4E] hover:bg-[#23563B] text-white font-semibold text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   {isPlaying ? (
                     <>
@@ -579,19 +572,18 @@ export function SongAnalyzer() {
                   )}
                 </button>
 
-                <div className="font-mono text-xs sm:text-sm text-slate-200 tabular-nums">
+                <div className="font-mono text-xs sm:text-sm text-stone-800 tabular-nums">
                   {formatTimeMMSS(currentTime)}{" "}
-                  <span className="text-slate-500">
+                  <span className="text-stone-400">
                     / {formatTimeMMSS(analysis.durationSec)}
                   </span>
                 </div>
               </div>
 
-              {/* Indikator 4 Ketukan + Kecepatan Latihan */}
               <div className="flex flex-wrap items-center gap-3">
                 <div
                   aria-label="Indikator ketukan 1 sampai 4"
-                  className="flex items-center gap-1.5 rounded-lg bg-[#0a0b18] border border-slate-800 px-2.5 py-1.5"
+                  className="flex items-center gap-1.5 rounded-lg bg-[#FAF8F5] border border-stone-200 px-2.5 py-1.5"
                 >
                   {[1, 2, 3, 4].map((b) => (
                     <span
@@ -599,16 +591,16 @@ export function SongAnalyzer() {
                       className={`h-2.5 w-2.5 rounded-full transition-colors ${
                         isPlaying && currentBeatInfo.beatInBar === b
                           ? b === 1
-                            ? "bg-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.9)]"
-                            : "bg-emerald-400"
-                          : "bg-slate-700"
+                            ? "bg-[#B45309]"
+                            : "bg-[#2F6F4E]"
+                          : "bg-stone-300"
                       }`}
                     />
                   ))}
                 </div>
 
-                <div className="flex items-center gap-1 rounded-lg bg-[#0a0b18] border border-slate-800 p-1 text-xs font-mono">
-                  <Gauge className="h-3.5 w-3.5 text-slate-400 mx-1" aria-hidden="true" />
+                <div className="flex items-center gap-1 rounded-lg bg-[#FAF8F5] border border-stone-200 p-1 text-xs font-mono">
+                  <Gauge className="h-3.5 w-3.5 text-stone-500 mx-1" aria-hidden="true" />
                   {[0.75, 1, 1.25].map((rate) => (
                     <button
                       key={rate}
@@ -616,8 +608,8 @@ export function SongAnalyzer() {
                       onClick={() => handleChangeSpeed(rate)}
                       className={`rounded px-2 py-0.5 cursor-pointer transition-colors ${
                         playbackRate === rate
-                          ? "bg-indigo-600 text-white"
-                          : "text-slate-400 hover:text-slate-200"
+                          ? "bg-[#5C3A21] text-white"
+                          : "text-stone-600 hover:text-stone-900"
                       }`}
                     >
                       {rate}x
@@ -627,7 +619,6 @@ export function SongAnalyzer() {
               </div>
             </div>
 
-            {/* Waveform Scrubber */}
             <div
               role="slider"
               tabIndex={0}
@@ -643,7 +634,7 @@ export function SongAnalyzer() {
                 );
                 seekTo(ratio * analysis.durationSec);
               }}
-              className="relative h-14 rounded-xl bg-[#090a16] border border-slate-800 px-2 flex items-center gap-[2px] cursor-pointer overflow-hidden"
+              className="relative h-14 rounded-xl bg-[#F4F1EA] border border-stone-200 px-2 flex items-center gap-[2px] cursor-pointer overflow-hidden"
             >
               {analysis.waveformPeaks.map((amp, i) => {
                 const barTime =
@@ -654,19 +645,18 @@ export function SongAnalyzer() {
                     key={i}
                     style={{ height: `${Math.round(amp * 84)}%` }}
                     className={`flex-1 rounded-full transition-colors ${
-                      played ? "bg-emerald-400/90" : "bg-indigo-500/35"
+                      played ? "bg-[#5C3A21]" : "bg-stone-300"
                     }`}
                   />
                 );
               })}
             </div>
 
-            {/* Pita Timeline Chord Berurutan */}
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Timeline Progresi Chord (klik untuk lompat ke bagian lagu)</span>
+              <div className="flex items-center justify-between text-xs text-stone-500">
+                <span>Timeline Progresi Chord (klik untuk lompat)</span>
                 {activeChord && (
-                  <span className="font-mono text-emerald-300">
+                  <span className="font-mono font-semibold text-[#2F6F4E]">
                     Aktif: {activeChord.name}
                     {nextSegment && nextSegment.id !== activeSegment?.id
                       ? ` → Berikutnya: ${nextSegment.chord.name}`
@@ -685,8 +675,8 @@ export function SongAnalyzer() {
                       onClick={() => seekTo(seg.startTime)}
                       className={`shrink-0 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
                         isCurrent
-                          ? "bg-emerald-500/20 border-emerald-400 text-emerald-100 shadow-[0_0_16px_rgba(34,197,94,0.25)]"
-                          : "bg-[#0a0b18] border-slate-800 text-slate-300 hover:border-indigo-400/45"
+                          ? "bg-[#5C3A21] border-[#5C3A21] text-white"
+                          : "bg-[#FAF8F5] border-stone-200 text-stone-800 hover:border-[#92582F]"
                       }`}
                     >
                       <div
@@ -695,7 +685,11 @@ export function SongAnalyzer() {
                       >
                         {seg.chord.name}
                       </div>
-                      <div className="font-mono text-[10px] text-slate-400">
+                      <div
+                        className={`font-mono text-[10px] ${
+                          isCurrent ? "text-stone-200" : "text-stone-500"
+                        }`}
+                      >
                         {formatTimeMMSS(seg.startTime)}
                       </div>
                     </button>
@@ -705,19 +699,18 @@ export function SongAnalyzer() {
             </div>
           </div>
 
-          {/* Split Stage: Lirik + Chord di Atas Lirik (Kiri) & Fretboard + Chroma (Kanan) */}
+          {/* Lirik + Fretboard */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Panel Lirik Lengkap & Chord */}
-            <div className="lg:col-span-7 rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6 flex flex-col gap-4">
+            <div className="lg:col-span-7 rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 flex flex-col gap-4 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  <FileText className="h-4 w-4 text-[#784B2A]" aria-hidden="true" />
                   <div>
-                    <h3 className="text-base font-semibold text-slate-100 font-heading">
+                    <h3 className="text-base font-semibold text-stone-900 font-heading">
                       Lirik &amp; Chord Tersinkronisasi
                     </h3>
-                    <p className="text-xs text-slate-400">
-                      Cari lirik .LRC otomatis, unggah file .lrc/.txt, atau tempel lirik manual
+                    <p className="text-xs text-stone-500">
+                      Cari lirik .LRC, unggah file .lrc/.txt, atau tempel manual
                     </p>
                   </div>
                 </div>
@@ -726,21 +719,21 @@ export function SongAnalyzer() {
                   <button
                     type="button"
                     onClick={() => setShowLyricEditor((v) => !v)}
-                    className="rounded-lg border border-indigo-400/25 bg-[#0a0b18] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-indigo-400/50 cursor-pointer"
+                    className="rounded-lg border border-stone-200 bg-[#FAF8F5] px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:border-[#92582F] cursor-pointer"
                   >
                     {showLyricEditor ? "Tutup Editor" : "Tempel / Edit Lirik"}
                   </button>
                   <button
                     type="button"
                     onClick={() => lyricFileInputRef.current?.click()}
-                    className="rounded-lg border border-indigo-400/25 bg-[#0a0b18] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-indigo-400/50 cursor-pointer"
+                    className="rounded-lg border border-stone-200 bg-[#FAF8F5] px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:border-[#92582F] cursor-pointer"
                   >
                     Upload .LRC/.TXT
                   </button>
                   <button
                     type="button"
                     onClick={handleCopyChordSheet}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#CFE3D6] bg-[#EAF3ED] px-2.5 py-1.5 text-xs font-semibold text-[#1F5137] hover:bg-[#DCEEE3] cursor-pointer"
                   >
                     {copiedSheet ? (
                       <>
@@ -764,7 +757,6 @@ export function SongAnalyzer() {
                 </div>
               </div>
 
-              {/* Pencarian Lirik Online (LRCLIB) */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -778,12 +770,12 @@ export function SongAnalyzer() {
                   onChange={(e) => setLyricQuery(e.target.value)}
                   placeholder="Cari judul lagu & artis (mis. Sheila On 7 Dan)"
                   aria-label="Kata kunci pencarian lirik lagu"
-                  className="flex-1 h-10 rounded-xl border border-indigo-400/20 bg-[#0a0b18] px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                  className="flex-1 h-10 rounded-xl border border-stone-300 bg-[#FAF8F5] px-3 text-xs sm:text-sm text-stone-900 placeholder:text-stone-400 outline-none focus-visible:ring-2 focus-visible:ring-[#784B2A]"
                 />
                 <button
                   type="submit"
                   disabled={isSearchingLyrics || !lyricQuery.trim()}
-                  className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="h-10 px-4 rounded-xl bg-[#5C3A21] hover:bg-[#4A2E1B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Search className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{isSearchingLyrics ? "Mencari..." : "Cari Lirik"}</span>
@@ -791,28 +783,27 @@ export function SongAnalyzer() {
               </form>
 
               {lyricSearchError && (
-                <p className="text-xs text-amber-300/90">{lyricSearchError}</p>
+                <p className="text-xs text-[#B45309]">{lyricSearchError}</p>
               )}
 
-              {/* Daftar Hasil Pencarian Lirik */}
               {lyricResults.length > 0 && (
-                <div className="rounded-xl border border-indigo-400/20 bg-[#0a0b18] p-2.5 flex flex-col gap-1.5 max-h-52 overflow-y-auto">
-                  <span className="text-[11px] text-slate-400 px-1">
-                    Pilih lirik yang paling cocok dengan lagu Anda:
+                <div className="rounded-xl border border-stone-200 bg-[#FAF8F5] p-2.5 flex flex-col gap-1.5 max-h-52 overflow-y-auto">
+                  <span className="text-[11px] text-stone-500 px-1">
+                    Pilih lirik yang paling cocok:
                   </span>
                   {lyricResults.map((track) => (
                     <button
                       key={track.id}
                       type="button"
                       onClick={() => handleSelectTrackLyrics(track)}
-                      className="w-full rounded-lg px-3 py-2 text-left hover:bg-indigo-500/15 border border-transparent hover:border-indigo-400/30 flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full rounded-lg px-3 py-2 text-left hover:bg-white border border-transparent hover:border-stone-200 flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-100 truncate">
+                        <div className="text-xs font-semibold text-stone-900 truncate">
                           {track.trackName} — {track.artistName}
                         </div>
                         {track.albumName && (
-                          <div className="text-[10px] text-slate-400 truncate">
+                          <div className="text-[10px] text-stone-500 truncate">
                             {track.albumName}
                           </div>
                         )}
@@ -820,8 +811,8 @@ export function SongAnalyzer() {
                       <span
                         className={`shrink-0 rounded px-2 py-0.5 font-mono text-[10px] font-semibold ${
                           track.syncedLyrics
-                            ? "bg-emerald-500/15 text-emerald-300 border border-emerald-400/40"
-                            : "bg-slate-800 text-slate-300"
+                            ? "bg-[#EAF3ED] text-[#1F5137] border border-[#CFE3D6]"
+                            : "bg-stone-200 text-stone-700"
                         }`}
                       >
                         {track.syncedLyrics ? "Synced .LRC" : "Teks Biasa"}
@@ -831,15 +822,14 @@ export function SongAnalyzer() {
                 </div>
               )}
 
-              {/* Editor Manual Lirik */}
               {showLyricEditor && (
-                <div className="rounded-xl border border-indigo-400/20 bg-[#0a0b18] p-3 flex flex-col gap-2">
+                <div className="rounded-xl border border-stone-200 bg-[#FAF8F5] p-3 flex flex-col gap-2">
                   <textarea
                     rows={5}
                     value={rawLyricEditor}
                     onChange={(e) => setRawLyricEditor(e.target.value)}
                     placeholder="Tempel lirik biasa atau format .lrc ([00:14.50] Baris lirik...) di sini"
-                    className="w-full rounded-lg border border-slate-800 bg-[#070812] p-2.5 text-xs text-slate-200 font-mono outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                    className="w-full rounded-lg border border-stone-300 bg-white p-2.5 text-xs text-stone-800 font-mono outline-none focus-visible:ring-2 focus-visible:ring-[#784B2A]"
                   />
                   <div className="flex justify-end gap-2">
                     <button
@@ -848,7 +838,7 @@ export function SongAnalyzer() {
                         applyLyricsText(rawLyricEditor, analysis.durationSec);
                         setShowLyricEditor(false);
                       }}
-                      className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-xs font-semibold text-slate-950 cursor-pointer"
+                      className="rounded-lg bg-[#2F6F4E] hover:bg-[#23563B] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                     >
                       Terapkan ke Timeline
                     </button>
@@ -856,12 +846,10 @@ export function SongAnalyzer() {
                 </div>
               )}
 
-              {/* Tampilan Lirik + Chord di Atas Baris */}
               {alignedLyrics.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 bg-[#0a0b18]/70 p-6 text-center text-xs text-slate-400">
-                  Belum ada lirik dimuat. Gunakan tombol <strong>Cari Lirik</strong>,
-                  unggah file <code>.lrc/.txt</code>, atau tempel lirik manual untuk
-                  melihat chord tersusun rapi di atas lirik lagu.
+                <div className="rounded-xl border border-dashed border-stone-300 bg-[#FAF8F5] p-6 text-center text-xs text-stone-500">
+                  Belum ada lirik dimuat. Gunakan <strong>Cari Lirik</strong>,
+                  unggah <code>.lrc/.txt</code>, atau tempel lirik manual.
                 </div>
               ) : (
                 <div className="flex flex-col gap-2.5 max-h-[460px] overflow-y-auto pr-1">
@@ -872,8 +860,8 @@ export function SongAnalyzer() {
                         key={line.id}
                         className={`rounded-xl border px-3.5 py-2.5 transition-colors ${
                           isActive
-                            ? "bg-emerald-500/12 border-emerald-400/60"
-                            : "bg-[#0a0b18]/85 border-slate-800/80 hover:border-indigo-400/35"
+                            ? "bg-[#F7F3EC] border-[#92582F]"
+                            : "bg-[#FAF8F5] border-stone-200 hover:border-stone-300"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -882,7 +870,6 @@ export function SongAnalyzer() {
                             onClick={() => seekTo(line.startTime)}
                             className="flex-1 text-left cursor-pointer"
                           >
-                            {/* Baris Chord di Atas Lirik */}
                             {line.chords.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5 mb-1">
                                 {line.chords.map((marker) => {
@@ -895,8 +882,8 @@ export function SongAnalyzer() {
                                       translate="no"
                                       className={`notranslate rounded px-1.5 py-0.5 font-mono text-[11px] font-bold border ${
                                         isPlayingThisChord
-                                          ? "bg-amber-400 text-slate-950 border-amber-300"
-                                          : "bg-indigo-500/20 text-indigo-200 border-indigo-400/35"
+                                          ? "bg-[#5C3A21] text-white border-[#5C3A21]"
+                                          : "bg-white text-[#5C3A21] border-[#D8CBB8]"
                                       }`}
                                     >
                                       {marker.chord.name}
@@ -906,12 +893,11 @@ export function SongAnalyzer() {
                               </div>
                             )}
 
-                            {/* Teks Lirik */}
                             <p
                               className={`text-sm leading-relaxed ${
                                 isActive
-                                  ? "text-white font-semibold"
-                                  : "text-slate-300"
+                                  ? "text-stone-900 font-semibold"
+                                  : "text-stone-700"
                               }`}
                             >
                               {line.text}
@@ -919,7 +905,7 @@ export function SongAnalyzer() {
                           </button>
 
                           <div className="shrink-0 flex flex-col items-end gap-1">
-                            <span className="font-mono text-[10px] text-slate-500">
+                            <span className="font-mono text-[10px] text-stone-400">
                               {formatTimeMMSS(line.startTime)}
                             </span>
                             {isPlaying && (
@@ -927,7 +913,7 @@ export function SongAnalyzer() {
                                 type="button"
                                 onClick={() => handleStampLyricLine(idx)}
                                 title="Sesuaikan waktu baris ini ke posisi lagu sekarang"
-                                className="rounded bg-slate-800 hover:bg-indigo-600 px-1.5 py-0.5 font-mono text-[9px] text-slate-300 hover:text-white cursor-pointer"
+                                className="rounded bg-stone-200 hover:bg-[#5C3A21] px-1.5 py-0.5 font-mono text-[9px] text-stone-700 hover:text-white cursor-pointer"
                               >
                                 Sync
                               </button>
@@ -941,15 +927,14 @@ export function SongAnalyzer() {
               )}
             </div>
 
-            {/* Panel Kanan: Fretboard Live + Chroma Lagu */}
             <div className="lg:col-span-5 flex flex-col gap-6">
-              <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6">
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 shadow-xs">
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <div>
-                    <h3 className="text-base font-semibold text-slate-100 font-heading">
+                    <h3 className="text-base font-semibold text-stone-900 font-heading">
                       Chord Aktif Lagu
                     </h3>
-                    <p className="text-xs text-slate-400">
+                    <p className="text-xs text-stone-500">
                       {activeChord
                         ? `${activeChord.fullName} (${activeSegment?.confidence ?? 0}% cocok)`
                         : "Putar lagu atau klik chord pada timeline"}
@@ -958,7 +943,7 @@ export function SongAnalyzer() {
                   {activeChord && (
                     <span
                       translate="no"
-                      className="notranslate font-heading text-3xl font-bold text-emerald-300"
+                      className="notranslate font-heading text-3xl font-bold text-[#5C3A21]"
                     >
                       {activeChord.name}
                     </span>
@@ -971,7 +956,7 @@ export function SongAnalyzer() {
                 />
               </div>
 
-              <div className="rounded-2xl border border-indigo-400/15 bg-[#111224] p-5 sm:p-6">
+              <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 shadow-xs">
                 <ChromaBars
                   chroma={activeChroma}
                   activeChord={activeChord}
@@ -986,4 +971,3 @@ export function SongAnalyzer() {
     </div>
   );
 }
-

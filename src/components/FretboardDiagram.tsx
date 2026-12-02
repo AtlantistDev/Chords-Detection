@@ -14,9 +14,7 @@ interface FretboardDiagramProps {
   capoFret?: number;
 }
 
-// Pitch class (0..11) untuk senar terbuka standar: E2(4), A2(9), D3(2), G3(7), B3(11), E4(4)
 const OPEN_STRING_PITCH_CLASSES = [4, 9, 2, 7, 11, 4] as const;
-
 const STRING_STROKE_WIDTHS = [2.6, 2.2, 1.8, 1.45, 1.15, 0.95] as const;
 
 export function FretboardDiagram({
@@ -92,7 +90,7 @@ export function FretboardDiagram({
 
   return (
     <div className="flex flex-col items-center justify-between h-full w-full">
-      <div className="w-full max-w-[290px] mx-auto">
+      <div className="w-full max-w-[285px] mx-auto">
         <svg
           viewBox="0 0 280 325"
           className="w-full h-auto select-none overflow-visible"
@@ -108,36 +106,36 @@ export function FretboardDiagram({
           }
         >
           <defs>
-            <linearGradient id="fretboardWood" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#1c192b" />
-              <stop offset="50%" stopColor="#141221" />
-              <stop offset="100%" stopColor="#0f0e1a" />
+            <linearGradient id="rosewoodBoard" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#4A3022" />
+              <stop offset="50%" stopColor="#3B251A" />
+              <stop offset="100%" stopColor="#2D1B12" />
             </linearGradient>
-            <linearGradient id="nutBone" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#e2e8f0" />
-              <stop offset="50%" stopColor="#f8fafc" />
-              <stop offset="100%" stopColor="#cbd5e1" />
+            <linearGradient id="boneNut" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#E7E0D3" />
+              <stop offset="50%" stopColor="#FAF7F2" />
+              <stop offset="100%" stopColor="#DFD6C5" />
             </linearGradient>
-            <linearGradient id="capoClamp" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#d97706" />
-              <stop offset="50%" stopColor="#fbbf24" />
-              <stop offset="100%" stopColor="#d97706" />
+            <linearGradient id="brassCapo" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#92400E" />
+              <stop offset="50%" stopColor="#D97706" />
+              <stop offset="100%" stopColor="#92400E" />
             </linearGradient>
           </defs>
 
-          {/* Latar papan fret */}
+          {/* Papan Fret Rosewood */}
           <rect
             x={leftPad - 8}
             y={topPad}
             width={boardWidth + 16}
             height={boardHeight}
             rx={6}
-            fill="url(#fretboardWood)"
-            stroke="rgba(148, 163, 184, 0.16)"
-            strokeWidth={1}
+            fill="url(#rosewoodBoard)"
+            stroke="#784B2A"
+            strokeWidth={1.2}
           />
 
-          {/* Inlay titik penanda fret gitar (fret 3, 5, 7, 9, 12) */}
+          {/* Inlay Mutiara Fretboard */}
           {Array.from({ length: visibleFrets }, (_, i) => {
             const actualFret = startFret + i + capoFret;
             if (![3, 5, 7, 9, 12, 15].includes(actualFret)) return null;
@@ -149,18 +147,18 @@ export function FretboardDiagram({
                 cx={cx}
                 cy={cy}
                 r={5.5}
-                fill="rgba(148, 163, 184, 0.12)"
+                fill="rgba(250, 248, 245, 0.16)"
               />
             );
           })}
 
-          {/* Penanda posisi fret atau badge Capo */}
+          {/* Penanda posisi fret atau Capo */}
           {capoFret > 0 && showNut ? (
             <text
               x={leftPad - 14}
               y={topPad + 4}
               textAnchor="end"
-              className="notranslate fill-amber-400 font-mono text-[10px] font-bold"
+              className="notranslate fill-[#92400E] font-mono text-[10.5px] font-bold"
             >
               C{capoFret}
             </text>
@@ -169,7 +167,7 @@ export function FretboardDiagram({
               x={leftPad - 16}
               y={topPad + fretHeight * 0.5 + 4}
               textAnchor="end"
-              className="notranslate fill-amber-400 font-mono text-[12px] font-semibold"
+              className="notranslate fill-[#784B2A] font-mono text-[12px] font-bold"
             >
               {startFret + capoFret}fr
             </text>
@@ -182,18 +180,17 @@ export function FretboardDiagram({
             if (isTopNut) {
               if (capoFret > 0) {
                 return (
-                  <g key={`capo-nut-${i}`}>
-                    <rect
-                      x={leftPad - 9}
-                      y={y - 5}
-                      width={boardWidth + 18}
-                      height={10}
-                      rx={5}
-                      fill="url(#capoClamp)"
-                      stroke="#090914"
-                      strokeWidth={1.2}
-                    />
-                  </g>
+                  <rect
+                    key={`capo-nut-${i}`}
+                    x={leftPad - 9}
+                    y={y - 5}
+                    width={boardWidth + 18}
+                    height={10}
+                    rx={5}
+                    fill="url(#brassCapo)"
+                    stroke="#451A03"
+                    strokeWidth={1}
+                  />
                 );
               }
               return (
@@ -204,7 +201,9 @@ export function FretboardDiagram({
                   width={boardWidth + 6}
                   height={6}
                   rx={2}
-                  fill="url(#nutBone)"
+                  fill="url(#boneNut)"
+                  stroke="#A89F91"
+                  strokeWidth={0.6}
                 />
               );
             }
@@ -217,15 +216,15 @@ export function FretboardDiagram({
                 y2={y}
                 stroke={
                   i === 0
-                    ? "rgba(226, 232, 240, 0.45)"
-                    : "rgba(148, 163, 184, 0.28)"
+                    ? "rgba(250, 248, 245, 0.55)"
+                    : "rgba(231, 224, 211, 0.34)"
                 }
                 strokeWidth={i === 0 ? 2 : 1.4}
               />
             );
           })}
 
-          {/* 6 Senar vertikal + efek cahaya saat senar berbunyi */}
+          {/* 6 Senar Vertikal */}
           {Array.from({ length: stringCount }, (_, idx) => {
             const x = getStringX(idx);
             const isMuted = chord ? chord.frets[idx] === "x" : false;
@@ -248,10 +247,10 @@ export function FretboardDiagram({
                     y2={topPad + boardHeight}
                     stroke={
                       isMutedHit
-                        ? "rgba(244, 63, 94, 0.48)"
+                        ? "rgba(220, 38, 38, 0.55)"
                         : isRootStr
-                          ? "rgba(245, 158, 11, 0.48)"
-                          : "rgba(34, 197, 94, 0.48)"
+                          ? "rgba(217, 119, 6, 0.55)"
+                          : "rgba(52, 211, 153, 0.5)"
                     }
                     strokeWidth={STRING_STROKE_WIDTHS[idx] + 5}
                     strokeLinecap="round"
@@ -265,16 +264,16 @@ export function FretboardDiagram({
                   y2={topPad + boardHeight}
                   stroke={
                     isMutedHit
-                      ? "#fb7185"
+                      ? "#F87171"
                       : isRinging
                         ? isRootStr
-                          ? "#fbbf24"
-                          : "#4ade80"
+                          ? "#FBBF24"
+                          : "#6EE7B7"
                         : isMuted
-                          ? "rgba(100, 116, 139, 0.28)"
+                          ? "rgba(168, 162, 158, 0.35)"
                           : isWound
-                            ? "rgba(217, 179, 130, 0.72)"
-                            : "rgba(226, 232, 240, 0.78)"
+                            ? "#D6B180"
+                            : "#E7E5E4"
                   }
                   strokeWidth={
                     isRinging
@@ -286,7 +285,7 @@ export function FretboardDiagram({
             );
           })}
 
-          {/* Penanda senar terbuka (O) dan senar mute (X) di atas nut/capo */}
+          {/* Penanda senar terbuka (O) dan senar mute (X) di atas nut */}
           {chord &&
             chord.frets.map((fret, idx) => {
               const x = getStringX(idx);
@@ -303,7 +302,7 @@ export function FretboardDiagram({
                         cx={x}
                         cy={markerY}
                         r={9}
-                        fill="rgba(244, 63, 94, 0.25)"
+                        fill="rgba(185, 28, 28, 0.2)"
                       />
                     )}
                     <line
@@ -311,8 +310,8 @@ export function FretboardDiagram({
                       y1={markerY - 5}
                       x2={x + 5}
                       y2={markerY + 5}
-                      stroke={hit ? "#f43f5e" : "#fb7185"}
-                      strokeWidth={hit ? 2.8 : 2.2}
+                      stroke={hit ? "#B91C1C" : "#DC2626"}
+                      strokeWidth={hit ? 2.8 : 2.1}
                       strokeLinecap="round"
                     />
                     <line
@@ -320,8 +319,8 @@ export function FretboardDiagram({
                       y1={markerY - 5}
                       x2={x - 5}
                       y2={markerY + 5}
-                      stroke={hit ? "#f43f5e" : "#fb7185"}
-                      strokeWidth={hit ? 2.8 : 2.2}
+                      stroke={hit ? "#B91C1C" : "#DC2626"}
+                      strokeWidth={hit ? 2.8 : 2.1}
                       strokeLinecap="round"
                     />
                   </g>
@@ -339,14 +338,14 @@ export function FretboardDiagram({
                     fill={
                       isRoot
                         ? isRinging
-                          ? "rgba(245, 158, 11, 0.4)"
-                          : "rgba(245, 158, 11, 0.16)"
+                          ? "rgba(180, 83, 9, 0.32)"
+                          : "rgba(180, 83, 9, 0.14)"
                         : isRinging
-                          ? "rgba(34, 197, 94, 0.38)"
-                          : "rgba(34, 197, 94, 0.12)"
+                          ? "rgba(47, 111, 78, 0.3)"
+                          : "rgba(47, 111, 78, 0.1)"
                     }
-                    stroke={isRoot ? "#f59e0b" : "#22c55e"}
-                    strokeWidth={isRinging ? 2.6 : 2.2}
+                    stroke={isRoot ? "#B45309" : "#2F6F4E"}
+                    strokeWidth={isRinging ? 2.6 : 2.1}
                   />
                 );
               }
@@ -354,7 +353,7 @@ export function FretboardDiagram({
               return null;
             })}
 
-          {/* Penanda senar terbuka (O) & titik fret saat mode petik senar tunggal */}
+          {/* Titik petik senar tunggal */}
           {!chord &&
             activeStrings.map((liveStr, idx) => {
               if (!liveStr.isRinging || liveStr.fret === null) return null;
@@ -368,8 +367,8 @@ export function FretboardDiagram({
                     cx={x}
                     cy={markerY}
                     r={7}
-                    fill="rgba(56, 189, 248, 0.3)"
-                    stroke="#38bdf8"
+                    fill="rgba(47, 111, 78, 0.25)"
+                    stroke="#2F6F4E"
                     strokeWidth={2.5}
                   />
                 );
@@ -386,21 +385,21 @@ export function FretboardDiagram({
                       cx={x}
                       cy={cy}
                       r={14}
-                      fill="rgba(56, 189, 248, 0.22)"
+                      fill="rgba(250, 248, 245, 0.28)"
                     />
                     <circle
                       cx={x}
                       cy={cy}
                       r={11}
-                      fill="#38bdf8"
-                      stroke="#090914"
-                      strokeWidth={1.5}
+                      fill="#FAF8F5"
+                      stroke="#5C3A21"
+                      strokeWidth={1.6}
                     />
                     <text
                       x={x}
                       y={cy + 3.5}
                       textAnchor="middle"
-                      className="notranslate fill-slate-950 font-mono text-[9.5px] font-bold"
+                      className="notranslate fill-[#3B251A] font-mono text-[9.5px] font-bold"
                     >
                       {liveStr.detectedNote}
                     </text>
@@ -411,7 +410,7 @@ export function FretboardDiagram({
               return null;
             })}
 
-          {/* Bar Barre jika chord menggunakan barre */}
+          {/* Bar Barre */}
           {chord?.barre &&
             chord.barre.fret >= startFret &&
             chord.barre.fret < startFret + visibleFrets && (
@@ -425,13 +424,13 @@ export function FretboardDiagram({
                 }
                 height={22}
                 rx={11}
-                fill="rgba(34, 197, 94, 0.24)"
-                stroke="#22c55e"
+                fill="rgba(250, 248, 245, 0.28)"
+                stroke="#FAF8F5"
                 strokeWidth={1.6}
               />
             )}
 
-          {/* Titik jari di fret untuk chord aktif */}
+          {/* Titik jari di fret */}
           {chord &&
             chord.frets.map((fret, idx) => {
               if (typeof fret !== "number" || fret <= 0) return null;
@@ -455,8 +454,8 @@ export function FretboardDiagram({
                       r={isRinging ? 15 : 13.5}
                       fill={
                         isRoot
-                          ? "rgba(245, 158, 11, 0.28)"
-                          : "rgba(34, 197, 94, 0.26)"
+                          ? "rgba(245, 158, 11, 0.32)"
+                          : "rgba(250, 248, 245, 0.25)"
                       }
                     />
                   )}
@@ -464,16 +463,18 @@ export function FretboardDiagram({
                     cx={cx}
                     cy={cy}
                     r={11}
-                    fill={isRoot ? "#f59e0b" : "#22c55e"}
-                    stroke={isRinging ? "#f8fafc" : "#090914"}
-                    strokeWidth={isRinging ? 1.8 : 1.5}
+                    fill={isRoot ? "#D97706" : "#FAF8F5"}
+                    stroke={isRinging ? "#4ADE80" : "#2D1B12"}
+                    strokeWidth={isRinging ? 2 : 1.4}
                   />
                   {finger > 0 && (
                     <text
                       x={cx}
                       y={cy + 4}
                       textAnchor="middle"
-                      className="notranslate fill-slate-950 font-mono text-[11px] font-bold"
+                      className={`notranslate font-mono text-[11px] font-bold ${
+                        isRoot ? "fill-white" : "fill-[#2D1B12]"
+                      }`}
                     >
                       {finger}
                     </text>
@@ -482,7 +483,7 @@ export function FretboardDiagram({
               );
             })}
 
-          {/* Label nama senar & nada aktual yang dibunyikan */}
+          {/* Label senar & nada aktual */}
           {STANDARD_TUNING.map((stringName, idx) => {
             const x = getStringX(idx);
             const fretVal = chord?.frets[idx];
@@ -497,7 +498,9 @@ export function FretboardDiagram({
             const openDisplay =
               capoFret === 0
                 ? stringName
-                : DISPLAY_ROOT_NAMES[(OPEN_STRING_PITCH_CLASSES[idx] + capoFret) % 12];
+                : DISPLAY_ROOT_NAMES[
+                    (OPEN_STRING_PITCH_CLASSES[idx] + capoFret) % 12
+                  ];
 
             return (
               <g key={`label-${idx}`}>
@@ -507,10 +510,10 @@ export function FretboardDiagram({
                   textAnchor="middle"
                   className={
                     isRinging
-                      ? "notranslate fill-emerald-300 font-mono text-[11px] font-bold"
+                      ? "notranslate fill-[#2F6F4E] font-mono text-[11px] font-bold"
                       : isMuted
-                        ? "notranslate fill-slate-600 font-mono text-[11px]"
-                        : "notranslate fill-slate-400 font-mono text-[11px] font-medium"
+                        ? "notranslate fill-stone-400 font-mono text-[11px]"
+                        : "notranslate fill-stone-600 font-mono text-[11px] font-medium"
                   }
                 >
                   {openDisplay}
@@ -521,16 +524,16 @@ export function FretboardDiagram({
                   textAnchor="middle"
                   className={
                     !chord && !isRinging
-                      ? "notranslate fill-slate-600 font-mono text-[11px]"
+                      ? "notranslate fill-stone-400 font-mono text-[11px]"
                       : !chord && isRinging
-                        ? "notranslate fill-sky-300 font-mono text-[11px] font-bold"
+                        ? "notranslate fill-[#5C3A21] font-mono text-[11px] font-bold"
                         : isMuted
                           ? liveStr?.status === "muted-hit"
-                            ? "notranslate fill-rose-400 font-mono text-[11px] font-bold"
-                            : "notranslate fill-rose-400/70 font-mono text-[11px]"
+                            ? "notranslate fill-[#B91C1C] font-mono text-[11px] font-bold"
+                            : "notranslate fill-stone-400 font-mono text-[11px]"
                           : isRoot
-                            ? "notranslate fill-amber-400 font-mono text-[12px] font-bold"
-                            : "notranslate fill-emerald-400 font-mono text-[11px] font-semibold"
+                            ? "notranslate fill-[#B45309] font-mono text-[12px] font-bold"
+                            : "notranslate fill-[#2F6F4E] font-mono text-[11px] font-semibold"
                   }
                 >
                   {soundedNoteNames[idx]}
@@ -541,17 +544,16 @@ export function FretboardDiagram({
                   r={2.8}
                   fill={
                     liveStr?.status === "muted-hit"
-                      ? "#f43f5e"
+                      ? "#B91C1C"
                       : isRinging
-                        ? "#22c55e"
-                        : "rgba(51, 65, 85, 0.5)"
+                        ? "#2F6F4E"
+                        : "#D6D3D1"
                   }
                 />
               </g>
             );
           })}
 
-          {/* Overlay halus saat belum ada chord maupun senar aktif */}
           {!chord && !hasAnyLiveString && (
             <g>
               <rect
@@ -560,14 +562,14 @@ export function FretboardDiagram({
                 width={boardWidth - 20}
                 height={44}
                 rx={10}
-                fill="rgba(9, 9, 20, 0.84)"
-                stroke="rgba(99, 102, 241, 0.25)"
+                fill="rgba(250, 248, 245, 0.94)"
+                stroke="#D6CFC2"
               />
               <text
                 x={leftPad + boardWidth / 2}
                 y={topPad + boardHeight / 2 + 4}
                 textAnchor="middle"
-                className="fill-slate-300 font-sans text-[11.5px] font-medium"
+                className="fill-stone-700 font-sans text-[11.5px] font-medium"
               >
                 Petik senar atau kunci gitar
               </text>
@@ -576,26 +578,26 @@ export function FretboardDiagram({
         </svg>
       </div>
 
-      {/* Legenda ringkas diagram fretboard */}
-      <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-slate-400">
+      {/* Legenda ringkas */}
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-stone-600">
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-400" />
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#D97706]" />
           Root
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" />
-          Senar Bunyi
+          <span className="inline-block h-2.5 w-2.5 rounded-full border border-stone-400 bg-[#FAF8F5]" />
+          Posisi Jari
         </span>
         {capoFret > 0 && (
-          <span className="inline-flex items-center gap-1.5 text-amber-300 font-mono">
+          <span className="inline-flex items-center gap-1.5 text-[#92400E] font-mono font-semibold">
             Capo Fr {capoFret}
           </span>
         )}
         <span className="inline-flex items-center gap-1.5 font-mono">
-          <span className="text-rose-400 font-semibold">X</span> Mute
+          <span className="text-[#B91C1C] font-semibold">X</span> Mute
         </span>
         <span className="inline-flex items-center gap-1.5 font-mono">
-          <span className="text-emerald-400 font-semibold">O</span> Open
+          <span className="text-[#2F6F4E] font-semibold">O</span> Open
         </span>
       </div>
     </div>

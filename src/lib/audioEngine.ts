@@ -11,7 +11,7 @@ export const MIN_ANALYSIS_FREQ_HZ = 75;
 export const MAX_ANALYSIS_FREQ_HZ = 1100;
 export const STRING_HARMONIC_MAX_FREQ_HZ = 2400;
 export const BASS_MAX_FREQ_HZ = 235;
-export const DEFAULT_MIN_SIMILARITY = 0.68;
+export const DEFAULT_MIN_SIMILARITY = 0.74;
 
 export const OPEN_STRING_MIDI = [40, 45, 50, 55, 59, 64] as const; // E2, A2, D3, G3, B3, E4
 export const OPEN_STRING_FREQS_HZ = [
@@ -205,7 +205,8 @@ export function extractChromaFromSpectrum(
   freqData: Float32Array,
   sampleRate: number,
   fftSize: number = FFT_SIZE,
-  minAbsolutePeakDb: number = -85
+  minAbsolutePeakDb: number = -62,
+  ambientSpectrumDb?: Float32Array | null
 ): ChromaExtractionResult {
   const emptyChroma = new Array<number>(12).fill(0);
   const emptyBass = new Array<number>(12).fill(0);
@@ -263,9 +264,9 @@ export function extractChromaFromSpectrum(
   const medianFloorDb = computeMedian(bandDbValues);
   const prominenceDb = peakDb - medianFloorDb;
 
-  // Tolak noise ruangan / kipas / hiss broadband (gain-invariant!)
-  // Sinyal nada gitar memiliki puncak harmonik tajam >= 10.5 dB di atas median spektrum.
-  if (prominenceDb < 10.5) {
+  // Tolak noise ruangan / kipas / hiss broadband.
+  // Sinyal petikan gitar asli punya puncak harmonik tajam >= 13.0 dB di atas median spektrum.
+  if (prominenceDb < 13.0) {
     return {
       chroma: emptyChroma,
       bassChroma: emptyBass,
@@ -278,18 +279,28 @@ export function extractChromaFromSpectrum(
     };
   }
 
-  const dynamicCeilingFloorDb = peakDb - 40;
+  const dynamicCeilingFloorDb = peakDb - 38;
   const peaks: SpectralPeak[] = [];
 
   for (let b = chromaMinBin; b <= stringMaxBin; b += 1) {
     const beta = freqData[b];
     if (!Number.isFinite(beta) || beta <= dynamicCeilingFloorDb) continue;
 
+    // Jika profil dengung ruangan (hasil Kalibrasi Sunyi) tersedia, wajib melampauinya min. +9 dB
+    if (
+      ambientSpectrumDb &&
+      b < ambientSpectrumDb.length &&
+      Number.isFinite(ambientSpectrumDb[b]) &&
+      beta < ambientSpectrumDb[b] + 9.0
+    ) {
+      continue;
+    }
+
     const alpha = freqData[b - 1];
     const gamma = freqData[b + 1];
     if (!Number.isFinite(alpha) || !Number.isFinite(gamma)) continue;
 
-    // Hanya ambil puncak spektral lokal (bukan lereng/noise rata)
+    // Hanya ambil puncak spektral lokal
     if (beta <= alpha || beta < gamma) continue;
 
     // Hitung local noise floor di sekitar bin (jendela +-10 bin)
@@ -303,7 +314,7 @@ export function extractChromaFromSpectrum(
     }
     localVals.sort((x, y) => x - y);
     const localFloor = localVals.length > 0 ? computeMedian(localVals) : medianFloorDb;
-    const referenceFloor = Math.max(medianFloorDb - 3, Math.min(medianFloorDb + 8, localFloor));
+    const referenceFloor = Math.max(medianFloorDb - 2, Math.min(medianFloorDb + 8, localFloor));
 
     // Interpolasi parabolik untuk presisi sub-bin (~0.3 Hz)
     const denom = alpha - 2 * beta + gamma;
@@ -315,7 +326,7 @@ export function extractChromaFromSpectrum(
     const exactDb = beta - 0.25 * (alpha - gamma) * delta;
     const snrDb = exactDb - referenceFloor;
 
-    if (snrDb < 9.0) continue;
+    if (snrDb < 11.0) continue;
 
     const signalAmp = Math.pow(10, exactDb / 20);
     const floorAmp = Math.pow(10, referenceFloor / 20);
@@ -925,7 +936,8 @@ export function analyzeAnalyserNode(
   analyser: AnalyserNode,
   freqBuffer: Float32Array<ArrayBuffer>,
   timeBuffer: Float32Array<ArrayBuffer>,
-  sampleRate: number
+  sampleRate: number,
+  ambientSpectrumDb?: Float32Array | null
 ): ChromaExtractionResult & { rms: number; peakSample: number; rmsDb: number } {
   analyser.getFloatFrequencyData(freqBuffer);
   analyser.getFloatTimeDomainData(timeBuffer);
@@ -936,7 +948,9 @@ export function analyzeAnalyserNode(
   const extraction = extractChromaFromSpectrum(
     freqBuffer,
     sampleRate,
-    analyser.fftSize
+    analyser.fftSize,
+    -62,
+    ambientSpectrumDb
   );
 
   return {
@@ -1124,6 +1138,7 @@ export class ChordStabilizer {
   private lastAnySignalMs = 0;
   private strumPeakRms = 0;
   private prevRms = 0;
+  private ambientRmsFloor = 0;
   private singleNoteActive = false;
   private smoothedTunerCents: number | null = null;
   private smoothedTunerNoteKey: string | null = null;
@@ -1143,12 +1158,12 @@ export class ChordStabilizer {
     releaseMs?: number;
     emaAlpha?: number;
   }) {
-    this.windowSize = options?.windowSize ?? 7;
-    this.initialLockFrames = options?.initialLockFrames ?? 4;
-    this.switchLockFrames = options?.switchLockFrames ?? 5;
-    this.holdMs = options?.holdMs ?? 650;
-    this.releaseMs = options?.releaseMs ?? 1200;
-    this.emaAlpha = options?.emaAlpha ?? 0.36;
+    this.windowSize = options?.windowSize ?? 9;
+    this.initialLockFrames = options?.initialLockFrames ?? 6;
+    this.switchLockFrames = options?.switchLockFrames ?? 6;
+    this.holdMs = options?.holdMs ?? 550;
+    this.releaseMs = options?.releaseMs ?? 1050;
+    this.emaAlpha = options?.emaAlpha ?? 0.34;
   }
 
   reset(capoFret: number = 0): void {
@@ -1162,6 +1177,7 @@ export class ChordStabilizer {
     this.lastAnySignalMs = 0;
     this.strumPeakRms = 0;
     this.prevRms = 0;
+    this.ambientRmsFloor = 0;
     this.singleNoteActive = false;
     this.smoothedTunerCents = null;
     this.smoothedTunerNoteKey = null;
@@ -1275,17 +1291,30 @@ export class ChordStabilizer {
       lockedStringIndex = null,
       capoFret = 0,
     } = input;
-    const isAboveGate = hasSignal && rms >= noiseGate;
+    const isAboveManualGate = hasSignal && rms >= noiseGate;
+    const isAboveAmbient =
+      this.ambientRmsFloor <= 0 ||
+      Boolean(this.lockedCandidate) ||
+      rms >= this.ambientRmsFloor * 1.85;
+    const isAboveGate = isAboveManualGate && isAboveAmbient;
     const idleTuner = detectPerStringTuner([], lockedStringIndex, capoFret);
 
     if (!isAboveGate) {
+      // Pelajari lantai derau ruangan perlahan saat tidak ada petikan gitar
+      if (!hasSignal || rms < noiseGate) {
+        this.ambientRmsFloor =
+          this.ambientRmsFloor === 0
+            ? rms
+            : 0.94 * this.ambientRmsFloor + 0.06 * rms;
+      }
+
       for (let i = 0; i < 12; i += 1) {
-        this.smoothedChroma[i] *= 0.82;
-        this.smoothedBass[i] *= 0.82;
+        this.smoothedChroma[i] *= 0.78;
+        this.smoothedBass[i] *= 0.78;
         if (this.smoothedChroma[i] < 0.01) this.smoothedChroma[i] = 0;
         if (this.smoothedBass[i] < 0.01) this.smoothedBass[i] = 0;
       }
-      this.decayStrings(0.72, capoFret);
+      this.decayStrings(0.7, capoFret);
 
       const elapsedChordSilence =
         this.lastChordSignalMs > 0
@@ -1294,7 +1323,9 @@ export class ChordStabilizer {
       const elapsedAnySilence =
         this.lastAnySignalMs > 0 ? timestampMs - this.lastAnySignalMs : Infinity;
 
-      if (elapsedAnySilence > 400) {
+      // Bersihkan antrean frame kandidat jika diam > 250ms agar noise sesekali tidak menumpuk
+      if (elapsedAnySilence > 250) {
+        this.recentIds = [];
         this.singleNoteActive = false;
         this.smoothedTunerCents = null;
         this.smoothedTunerNoteKey = null;
@@ -1335,6 +1366,11 @@ export class ChordStabilizer {
       };
     }
 
+    const isAttackSpike =
+      !this.lockedCandidate &&
+      this.prevRms < noiseGate * 1.4 &&
+      rms > Math.max(noiseGate * 2.2, this.prevRms * 2.6);
+
     const isNewStrumOnset = rms > this.prevRms * 1.35 || rms > this.strumPeakRms;
     if (isNewStrumOnset) {
       this.strumPeakRms = Math.max(rms, this.strumPeakRms * 0.85);
@@ -1353,26 +1389,29 @@ export class ChordStabilizer {
     const monoCheck = detectMonophonicFundamental(peaks, 40, 76);
     const isMonophonicPluck = Boolean(monoCheck?.isMonophonic);
 
-    for (let i = 0; i < 12; i += 1) {
-      this.smoothedChroma[i] =
-        this.emaAlpha * (chroma[i] ?? 0) +
-        (1 - this.emaAlpha) * this.smoothedChroma[i];
-      this.smoothedBass[i] =
-        this.emaAlpha * (bassChroma[i] ?? 0) +
-        (1 - this.emaAlpha) * this.smoothedBass[i];
+    // Lewati frame awal attack pick slap agar tidak mengotori chroma sebelum senar bergetar stabil
+    if (!isAttackSpike) {
+      for (let i = 0; i < 12; i += 1) {
+        this.smoothedChroma[i] =
+          this.emaAlpha * (chroma[i] ?? 0) +
+          (1 - this.emaAlpha) * this.smoothedChroma[i];
+        this.smoothedBass[i] =
+          this.emaAlpha * (bassChroma[i] ?? 0) +
+          (1 - this.emaAlpha) * this.smoothedBass[i];
+      }
     }
 
     if (isMonophonicPluck) {
       this.singleNoteActive = true;
       this.latestCandidates = [];
+      this.recentIds = [];
       if (
         this.lockedCandidate &&
         timestampMs - this.lastChordSignalMs > 300
       ) {
         this.lockedCandidate = null;
-        this.recentIds = [];
       }
-    } else {
+    } else if (!isAttackSpike) {
       const match = matchChord(
         this.smoothedChroma,
         DEFAULT_MIN_SIMILARITY,
@@ -1390,17 +1429,30 @@ export class ChordStabilizer {
           this.recentIds = [];
         }
       } else {
-        const frameId = match.bestMatch?.chord.id ?? null;
+        // Cegah tebakan ngawur sebelum chord terdengar mantap:
+        // butuh skor kuat (>= 0.78) ATAU jarak aman dari kandidat ke-2 (>= 0.04)
+        const runnerUp = match.topCandidates[1];
+        const margin =
+          match.bestMatch && runnerUp
+            ? match.bestMatch.score - runnerUp.score
+            : 1;
+        const isClearFrame =
+          match.bestMatch &&
+          (match.bestMatch.score >= 0.78 || margin >= 0.04);
+
+        const frameId = isClearFrame ? match.bestMatch!.chord.id : null;
         this.recentIds.push(frameId);
         if (this.recentIds.length > this.windowSize) {
           this.recentIds.shift();
         }
 
         if (frameId && match.bestMatch) {
-          this.lastChordSignalMs = timestampMs;
           const occurrences = this.recentIds.filter(
             (id) => id === frameId
           ).length;
+          if (occurrences >= 2) {
+            this.lastChordSignalMs = timestampMs;
+          }
           const requiredFrames = this.lockedCandidate
             ? frameId === this.lockedCandidate.chord.id
               ? 1
@@ -1411,6 +1463,7 @@ export class ChordStabilizer {
 
           if (occurrences >= requiredFrames) {
             this.lockedCandidate = match.bestMatch;
+            this.lastChordSignalMs = timestampMs;
           }
         } else if (
           this.lockedCandidate &&

@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
-import { DM_Sans, JetBrains_Mono, Space_Grotesk } from "next/font/google";
+import {
+  DM_Sans,
+  JetBrains_Mono,
+  Plus_Jakarta_Sans,
+} from "next/font/google";
 import "./globals.css";
 
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
+const plusJakarta = Plus_Jakarta_Sans({
+  variable: "--font-plus-jakarta",
   subsets: ["latin"],
-  weight: ["500", "600", "700"],
+  weight: ["500", "600", "700", "800"],
 });
 
 const dmSans = DM_Sans({
@@ -21,18 +25,18 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "FretSense — Deteksi Kunci Gitar Real-Time",
+  title: "QChords — Studio Kunci Gitar, Tuner & Analisis Lagu",
   description:
-    "Detektor kunci gitar real-time berbasis Web Audio API (FFT 8192, 12-note chroma spectrum, diagram fretboard SVG dinamis, dan simulator tanpa mikrofon).",
+    "Detektor kunci gitar real-time, tuner per senar, analisis MP3 (BPM & lirik sinkron), dan game Chord Ninja dalam nuansa akustik QChords.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="id"
-      className={`dark ${spaceGrotesk.variable} ${dmSans.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`${plusJakarta.variable} ${dmSans.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-[#090914] text-slate-50 font-sans selection:bg-emerald-500/30 selection:text-emerald-100">
+      <body className="min-h-full flex flex-col bg-[#FAF8F5] text-stone-900 font-sans selection:bg-[#784B2A]/20 selection:text-[#4A2E1B]">
         {children}
       </body>
     </html>
