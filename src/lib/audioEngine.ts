@@ -11,7 +11,7 @@ export const MIN_ANALYSIS_FREQ_HZ = 75;
 export const MAX_ANALYSIS_FREQ_HZ = 1100;
 export const STRING_HARMONIC_MAX_FREQ_HZ = 2400;
 export const BASS_MAX_FREQ_HZ = 235;
-export const DEFAULT_MIN_SIMILARITY = 0.8;
+export const DEFAULT_MIN_SIMILARITY = 0.78;
 
 export const OPEN_STRING_MIDI = [40, 45, 50, 55, 59, 64] as const; // E2, A2, D3, G3, B3, E4
 export const OPEN_STRING_FREQS_HZ = [
@@ -404,14 +404,14 @@ export function extractChromaFromSpectrum(
     if (p.freqHz <= BASS_MAX_FREQ_HZ) {
       // Beri bobot lebih tinggi pada nada paling rendah (lowest bass fundamental)
       // agar pasangan inversi seperti Csus2 [C-D-G] vs Gsus4 [G-C-D] terpisah mutlak.
-      const lowestRegisterBias = Math.pow(240 / Math.max(75, p.freqHz), 1.8);
+      const lowestRegisterBias = Math.pow(240 / Math.max(75, p.freqHz), 2.1);
       rawBassChroma[pc] += energy * lowestRegisterBias;
     }
   }
 
-  // Kompresi halus lintas-oktaf (pangkat 0.68) agar chord gitar yang menggandakan root
-  // di 3 senar (mis. E, Em, Em7, G) tidak menenggelamkan nada ke-3 atau ke-7 di senar tunggal.
-  const compressedFull = fullChroma.map((v) => (v > 0 ? Math.pow(v, 0.68) : 0));
+  // Kompresi halus lintas-oktaf (pangkat 0.58) agar nada tipis pada senar tinggi (seperti F4 di Dm / E4 di Fmaj7)
+  // tidak tenggelam di bawah senar bass D3/F3/A3, sehingga chord 4-senar terbaca utuh.
+  const compressedFull = fullChroma.map((v) => (v > 0 ? Math.pow(v, 0.58) : 0));
   const normalizedFull = normalizeVector(compressedFull);
   const normalizedBass = normalizeVector(rawBassChroma);
 
@@ -472,10 +472,12 @@ export function detectMonophonicFundamental(
   if (peaks.length === 0) return null;
 
   let totalEnergy = 0;
+  let maxPeakMag = 0;
   for (const p of peaks) {
     totalEnergy += p.magnitude * p.magnitude;
+    if (p.magnitude > maxPeakMag) maxPeakMag = p.magnitude;
   }
-  if (totalEnergy <= 0) return null;
+  if (totalEnergy <= 0 || maxPeakMag <= 0) return null;
 
   let bestScore = -1;
   let bestCandidate: MonophonicEstimate | null = null;
@@ -490,7 +492,7 @@ export function detectMonophonicFundamental(
 
     const matchedIndices = new Set<number>();
 
-    for (let k = 1; k <= 7; k += 1) {
+    for (let k = 1; k <= 8; k += 1) {
       const targetHz = f0 * k;
       if (targetHz > STRING_HARMONIC_MAX_FREQ_HZ) break;
 
@@ -521,6 +523,20 @@ export function detectMonophonicFundamental(
     if (!h1Peak && !(m <= 48 && h2Peak && h3Peak)) continue;
     if (harmonicHits < 1) continue;
 
+    // Jika ada puncak nada jelas pada 75-900 Hz di luar deret harmonik f0 (mis. A3/F4 di Dm atau C#4 di A),
+    // itu menandakan lebih dari 1 senar berbunyi (chord/polifonik, BUKAN petik 1 senar).
+    let maxUnexplainedMag = 0;
+    let unexplainedSignificantCount = 0;
+    for (let i = 0; i < peaks.length; i += 1) {
+      if (matchedIndices.has(i)) continue;
+      const p = peaks[i];
+      if (p.freqHz < 75 || p.freqHz > 900) continue;
+      if (p.magnitude > maxUnexplainedMag) maxUnexplainedMag = p.magnitude;
+      if (p.magnitude >= 0.2 * maxPeakMag) unexplainedSignificantCount += 1;
+    }
+    const hasPolyphonicNote =
+      maxUnexplainedMag >= 0.26 * maxPeakMag || unexplainedSignificantCount >= 2;
+
     const coverage = explainedEnergy / totalEnergy;
     // Prioritaskan fundamental yang benar-benar memiliki H1 kuat dan juga menjelaskan harmonik ganjil (H3)
     const h1Bonus = h1Peak ? 1.0 + 0.25 * (h1Peak.magnitude / Math.sqrt(totalEnergy)) : 0.72;
@@ -536,7 +552,7 @@ export function detectMonophonicFundamental(
           : f0;
       const centsOff = Math.round(1200 * Math.log2(exactHz / f0));
       bestCandidate = {
-        isMonophonic: coverage >= 0.62,
+        isMonophonic: coverage >= 0.62 && !hasPolyphonicNote,
         midi: m,
         freqHz: exactHz,
         centsOff,
@@ -645,19 +661,16 @@ export function detectActiveStrings(
     const h2 = findBestPeakNear(2 * f0, 44);
     const h3 = findBestPeakNear(3 * f0, 44);
 
-    if (!h1.peak && !(m <= 43 && h2.peak && h3.peak)) continue;
+    // Pada mode polifonik, wajib ada puncak fundamental H1 agar dua senar tinggi (mis. F3+C4 di Fmaj7) tidak dianggap sub-oktaf F2
+    if (!h1.peak) continue;
 
-    cleanFund[m] = h1.peak ? h1.peak.magnitude : 0.35 * (h2.peak?.magnitude ?? 0);
+    cleanFund[m] = h1.peak.magnitude;
     h2Mag[m] = h2.peak ? h2.peak.magnitude : 0;
     h3Mag[m] = h3.peak ? h3.peak.magnitude : 0;
     if (cleanFund[m] > maxInitFund) maxInitFund = cleanFund[m];
 
-    detectedFreq[m] = h1.peak
-      ? h1.peak.freqHz
-      : h2.peak
-        ? h2.peak.freqHz / 2
-        : f0;
-    detectedCents[m] = Math.round(h1.peak ? h1.cents : h2.cents);
+    detectedFreq[m] = h1.peak.freqHz;
+    detectedCents[m] = Math.round(h1.cents);
   }
 
   if (maxInitFund <= 0) return strings;
@@ -666,9 +679,9 @@ export function detectActiveStrings(
     const fMag = cleanFund[m];
     if (fMag < 0.08 * maxInitFund) continue;
 
-    if (m + 12 <= maxMidi) cleanFund[m + 12] = Math.max(0, cleanFund[m + 12] - 0.62 * fMag);
-    if (m + 19 <= maxMidi) cleanFund[m + 19] = Math.max(0, cleanFund[m + 19] - 0.34 * fMag);
-    if (m + 24 <= maxMidi) cleanFund[m + 24] = Math.max(0, cleanFund[m + 24] - 0.18 * fMag);
+    if (m + 12 <= maxMidi) cleanFund[m + 12] = Math.max(0, cleanFund[m + 12] - 0.42 * fMag);
+    if (m + 19 <= maxMidi) cleanFund[m + 19] = Math.max(0, cleanFund[m + 19] - 0.2 * fMag);
+    if (m + 24 <= maxMidi) cleanFund[m + 24] = Math.max(0, cleanFund[m + 24] - 0.14 * fMag);
   }
 
   let maxCleanSalience = 0;
@@ -727,7 +740,7 @@ export function detectActiveStrings(
   const activeMidis: Array<{ midi: number; level: number }> = [];
   for (let m = minMidi; m <= maxMidi; m += 1) {
     const level = salience[m] / maxCleanSalience;
-    if (level >= 0.34) {
+    if (level >= 0.22) {
       activeMidis.push({ midi: m, level });
     }
   }
@@ -1077,14 +1090,14 @@ export function matchChord(
       const charPc = chord.chromaNotes[1];
       const charEnergy = chroma[charPc] ?? 0;
 
-      if (rootEnergy < 0.34) missingPenalty += 0.22;
-      if (charEnergy < 0.24) missingPenalty += 0.22;
+      if (rootEnergy < 0.24) missingPenalty += 0.2;
+      if (charEnergy < 0.16) missingPenalty += 0.2;
 
       // Triad 3-nada (Major/Minor/Sus2/Sus4) wajib punya nada ke-5; chord 4-nada (7th/Min7/Maj7) boleh omit 5th sesuai voicing gitar
       if (chord.chromaNotes.length === 3 && chord.quality !== "5") {
         const fifthPc = chord.chromaNotes[2];
         const fifthEnergy = chroma[fifthPc] ?? 0;
-        if (fifthEnergy < 0.14) missingPenalty += 0.18;
+        if (fifthEnergy < 0.12) missingPenalty += 0.16;
       }
 
       // Guard khusus Power Chord ("5"): tolak jika nada 3rd (major/minor) hadir
@@ -1097,17 +1110,20 @@ export function matchChord(
       }
 
       // Guard khusus triad 3-nada vs chord 4-nada:
-      // 4-note chord (7th, Min7, Maj7, Add9) wajib memiliki nada ke-4 yang benar-benar jelas (>= 0.22)
+      // 4-note chord (Fmaj7, C7, Am7, Cadd9) wajib memiliki nada ke-4 yang hadir (>= 0.14),
+      // dan bila keempat nadanya hadir lengkap (mis. F-A-C-E pada Fmaj7), unggulkan dari subset triad (Am / F).
       let parsimonyBonus = 0;
       if (chord.chromaNotes.length === 4) {
         const extPc = chord.chromaNotes[3];
         const extEnergy = chroma[extPc] ?? 0;
-        if (extEnergy < 0.22) {
+        if (extEnergy < 0.14) {
           missingPenalty += 0.22;
+        } else if (rootEnergy >= 0.24 && charEnergy >= 0.18 && extEnergy >= 0.18) {
+          parsimonyBonus = 0.025;
         }
       } else if (chord.chromaNotes.length === 3) {
         // Keunggulan kecil hanya saat triad murni tidak memiliki nada luar yang kuat
-        parsimonyBonus = maxOut < 0.22 ? 0.018 : 0;
+        parsimonyBonus = maxOut < 0.18 ? 0.018 : 0;
       }
 
       // Penguatan register bass untuk disambiguasi C vs Am7, F vs Dm7, G vs Em7
@@ -1212,12 +1228,12 @@ export class ChordStabilizer {
     releaseMs?: number;
     emaAlpha?: number;
   }) {
-    this.windowSize = options?.windowSize ?? 11;
-    this.initialLockFrames = options?.initialLockFrames ?? 8;
-    this.switchLockFrames = options?.switchLockFrames ?? 8;
-    this.holdMs = options?.holdMs ?? 450;
-    this.releaseMs = options?.releaseMs ?? 900;
-    this.emaAlpha = options?.emaAlpha ?? 0.3;
+    this.windowSize = options?.windowSize ?? 10;
+    this.initialLockFrames = options?.initialLockFrames ?? 7;
+    this.switchLockFrames = options?.switchLockFrames ?? 7;
+    this.holdMs = options?.holdMs ?? 480;
+    this.releaseMs = options?.releaseMs ?? 950;
+    this.emaAlpha = options?.emaAlpha ?? 0.34;
   }
 
   reset(capoFret: number = 0): void {
@@ -1496,16 +1512,20 @@ export class ChordStabilizer {
           match.bestMatch && runnerUp
             ? match.bestMatch.score - runnerUp.score
             : 1;
+        const chromaPeak = Math.max(...this.smoothedChroma, 1e-6);
+        const chromaStrongNotes = this.smoothedChroma.filter(
+          (v) => v >= 0.22 * chromaPeak
+        ).length;
         const hasEnoughRingingStrings =
           !match.bestMatch ||
           match.bestMatch.chord.quality === "5" ||
           rawRingingCount >= 3 ||
-          (rawRingingCount >= 2 && match.bestMatch.score >= 0.87);
+          (rawRingingCount >= 2 && chromaStrongNotes >= 3);
         const isClearFrame =
           Boolean(match.bestMatch) &&
           hasEnoughRingingStrings &&
-          (match.bestMatch!.score >= 0.84 ||
-            (match.bestMatch!.score >= 0.8 && margin >= 0.04));
+          (match.bestMatch!.score >= 0.81 ||
+            (match.bestMatch!.score >= 0.78 && margin >= 0.04));
 
         const frameId = isClearFrame ? match.bestMatch!.chord.id : null;
         this.recentIds.push(frameId);
