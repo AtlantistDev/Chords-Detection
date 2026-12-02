@@ -3,16 +3,24 @@
 import React, { useState } from "react";
 import {
   ArrowRight,
+  BookOpen,
   Crosshair,
   Disc3,
   Guitar,
+  Layers,
   Mic,
   Swords,
 } from "lucide-react";
 import { CHORD_BY_ID } from "@/lib/chords";
 import { FretboardDiagram } from "@/components/FretboardDiagram";
 
-export type LandingTargetMode = "chord" | "per-string" | "mp3" | "game";
+export type LandingTargetMode =
+  | "chord"
+  | "per-string"
+  | "pentatonic"
+  | "family"
+  | "mp3"
+  | "game";
 
 interface LandingSectionProps {
   onNavigateMode: (mode: LandingTargetMode) => void;
@@ -152,8 +160,8 @@ export function LandingSection({
         </div>
       </section>
 
-      {/* 4 Workspace Modules */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* 6 Workspace Modules */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <button
           type="button"
           onClick={() => onNavigateMode("chord")}
@@ -164,7 +172,7 @@ export function LandingSection({
               <Guitar className="h-5 w-5" aria-hidden="true" />
             </div>
             <h3 className="font-heading text-base font-bold text-stone-900">
-              Detektor Kunci
+              Detektor Kunci Gitar
             </h3>
             <p className="text-xs text-stone-600 leading-relaxed">
               Mengenali 108 kunci dasar hingga ekstensi beserta posisi Capo dan filter dengung ruangan saat diam.
@@ -185,14 +193,56 @@ export function LandingSection({
               <Crosshair className="h-5 w-5" aria-hidden="true" />
             </div>
             <h3 className="font-heading text-base font-bold text-stone-900">
-              Per Senar &amp; Tuner
+              Per Senar &amp; Tuner (3+3 / 6-in-Line)
             </h3>
             <p className="text-xs text-stone-600 leading-relaxed">
-              Pantau satu senar yang dipetik tanpa tercampur harmoniknya, lengkap dengan jarum cents dan peta fret 0–12.
+              Pantau 1 senar yang dipetik, pilih headstock 3+3 atau 6-in-Line, serta mode stem Auto atau Manual.
             </p>
           </div>
           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#784B2A] group-hover:underline">
             Buka tuner <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateMode("pentatonic")}
+          className="group rounded-2xl border border-stone-200 bg-white hover:border-[#92582F] p-5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-4 shadow-xs"
+        >
+          <div className="flex flex-col gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FDF6EC] text-[#5C3A21] border border-[#F0D9B5]">
+              <Layers className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <h3 className="font-heading text-base font-bold text-stone-900">
+              Pentatonic &amp; Skala (% Lancar)
+            </h3>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              Latih semua 12 key, Box 1–5 CAGED, deteksi senar real-time, metronom, dan skor persentase kelancaran (%).
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#784B2A] group-hover:underline">
+            Mulai latihan <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateMode("family")}
+          className="group rounded-2xl border border-stone-200 bg-white hover:border-[#92582F] p-5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-4 shadow-xs"
+        >
+          <div className="flex flex-col gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EEF6F1] text-[#2F6F4E] border border-[#CFE3D6]">
+              <BookOpen className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <h3 className="font-heading text-base font-bold text-stone-900">
+              Hafal Chord Family
+            </h3>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              Kuasai derajat I–vi tiap nada dasar dengan progresi suara gitar asli, ujian hafalan mic, dan tebak nada.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#784B2A] group-hover:underline">
+            Pelajari family <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
         </button>
 
@@ -209,7 +259,7 @@ export function LandingSection({
               Analisis MP3 &amp; Lirik
             </h3>
             <p className="text-xs text-stone-600 leading-relaxed">
-              Unggah file lagu untuk membaca tempo BPM, nada dasar, saran Capo, progresi chord, dan lirik sinkron.
+              Unggah file lagu untuk membaca Tuning, Key, Capo, tempo BPM, sheet chord interaktif, dan lirik sinkron.
             </p>
           </div>
           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#784B2A] group-hover:underline">

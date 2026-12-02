@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   AlertTriangle,
+  BookOpen,
   Check,
   Copy,
   Crosshair,
@@ -11,6 +12,7 @@ import {
   Gauge,
   Guitar,
   Home,
+  Layers,
   Mic,
   MicOff,
   Radio,
@@ -65,8 +67,17 @@ import { PerStringTuner } from "@/components/PerStringTuner";
 import { SongAnalyzer } from "@/components/SongAnalyzer";
 import { ChordNinjaGame } from "@/components/ChordNinjaGame";
 import { LandingSection, LandingTargetMode } from "@/components/LandingSection";
+import { PentatonicTrainer } from "@/components/PentatonicTrainer";
+import { ChordFamilyTrainer } from "@/components/ChordFamilyTrainer";
 
-type StudioMode = "landing" | "chord" | "per-string" | "mp3" | "game";
+type StudioMode =
+  | "landing"
+  | "chord"
+  | "per-string"
+  | "pentatonic"
+  | "family"
+  | "mp3"
+  | "game";
 type SimulatorTab = "Populer" | ChordQuality;
 
 interface ProgressionEntry {
@@ -824,6 +835,11 @@ export function ChordDetector() {
     }
   };
 
+  // Bunyikan nada referensi 1 senar tanpa mematikan mikrofon aktif (dipakai latihan Pentatonic)
+  const handlePlayReferenceNoteOnly = (stringIndex: number, fret: number) => {
+    playSingleStringPluck(stringIndex, fret, previewAudioCtxRef, capoRef.current);
+  };
+
   const handleCopyProgression = async () => {
     if (progression.length === 0) return;
     const text = progression.map((item) => item.chord.name).join(" - ");
@@ -1054,7 +1070,37 @@ export function ChordDetector() {
               }`}
             >
               <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Per Senar &amp; Tuner</span>
+              <span>Tuner &amp; Senar</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === "pentatonic"}
+              onClick={() => handleModeSwitch("pentatonic")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                studioMode === "pentatonic"
+                  ? "bg-[#5C3A21] text-white shadow-sm"
+                  : "text-stone-600 hover:text-stone-900 hover:bg-white/60"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Pentatonic</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioMode === "family"}
+              onClick={() => handleModeSwitch("family")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                studioMode === "family"
+                  ? "bg-[#2F6F4E] text-white shadow-sm"
+                  : "text-stone-600 hover:text-stone-900 hover:bg-white/60"
+              }`}
+            >
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Chord Family</span>
             </button>
 
             <button
@@ -1250,6 +1296,28 @@ export function ChordDetector() {
           onSelectLockedString={handleSelectLockedString}
           onPlayReferenceTone={handleSimulateSingleString}
           isListening={isListening}
+        />
+      )}
+
+      {/* ==================== MODE PENTATONIC (% KELANCARAN) ==================== */}
+      {studioMode === "pentatonic" && (
+        <PentatonicTrainer
+          tunerReading={tunerReading}
+          activeStrings={activeStrings}
+          capoFret={capoFret}
+          isListening={isListening}
+          onStartMicrophone={() => void startMicrophone(undefined, false)}
+          onPlayReferenceNote={handlePlayReferenceNoteOnly}
+        />
+      )}
+
+      {/* ==================== MODE HAFAL CHORD FAMILY ==================== */}
+      {studioMode === "family" && (
+        <ChordFamilyTrainer
+          detectedChord={activeChord}
+          capoFret={capoFret}
+          isListening={isListening}
+          onStartMicrophone={() => void startMicrophone(undefined, false)}
         />
       )}
 
