@@ -11,7 +11,7 @@ export const MIN_ANALYSIS_FREQ_HZ = 75;
 export const MAX_ANALYSIS_FREQ_HZ = 1100;
 export const STRING_HARMONIC_MAX_FREQ_HZ = 2400;
 export const BASS_MAX_FREQ_HZ = 235;
-export const DEFAULT_MIN_SIMILARITY = 0.74;
+export const DEFAULT_MIN_SIMILARITY = 0.8;
 
 export const OPEN_STRING_MIDI = [40, 45, 50, 55, 59, 64] as const; // E2, A2, D3, G3, B3, E4
 export const OPEN_STRING_FREQS_HZ = [
@@ -270,8 +270,8 @@ export function extractChromaFromSpectrum(
   const medianFloorDb = computeMedian(bandDbValues);
   const prominenceDb = peakDb - medianFloorDb;
 
-  const minProminenceDb = options?.minProminenceDb ?? 13.0;
-  const minSnrDb = options?.minSnrDb ?? 11.0;
+  const minProminenceDb = options?.minProminenceDb ?? 15.0;
+  const minSnrDb = options?.minSnrDb ?? 12.5;
 
   // Tolak noise ruangan / kipas / hiss broadband.
   // Sinyal petikan gitar asli punya puncak harmonik tajam >= 13.0 dB di atas median spektrum.
@@ -517,8 +517,8 @@ export function detectMonophonicFundamental(
       }
     }
 
-    // Tolak sub-oktaf palsu: wajib ada H1 (fundamental nyata), atau untuk bass rendah (<= G2) wajib H2 + H3
-    if (!h1Peak && !(m <= 43 && h2Peak && h3Peak)) continue;
+    // Tolak sub-oktaf palsu: wajib ada H1 (fundamental nyata), atau untuk bass rendah (<= C3) wajib H2 + H3
+    if (!h1Peak && !(m <= 48 && h2Peak && h3Peak)) continue;
     if (harmonicHits < 1) continue;
 
     const coverage = explainedEnergy / totalEnergy;
@@ -536,7 +536,7 @@ export function detectMonophonicFundamental(
           : f0;
       const centsOff = Math.round(1200 * Math.log2(exactHz / f0));
       bestCandidate = {
-        isMonophonic: coverage >= 0.7,
+        isMonophonic: coverage >= 0.62,
         midi: m,
         freqHz: exactHz,
         centsOff,
@@ -822,8 +822,9 @@ export function detectPerStringTuner(
   const findPeakInWindow = (targetHz: number, maxCents: number) => {
     let best: SpectralPeak | null = null;
     let bestCents = 0;
+    const ratioRange = Math.pow(2, maxCents / 1200);
     for (const p of peaks) {
-      if (p.freqHz < targetHz * 0.88 || p.freqHz > targetHz * 1.12) continue;
+      if (p.freqHz < targetHz / ratioRange || p.freqHz > targetHz * ratioRange) continue;
       const cents = 1200 * Math.log2(p.freqHz / targetHz);
       if (Math.abs(cents) <= maxCents && (!best || p.magnitude > best.magnitude)) {
         best = p;
@@ -833,7 +834,7 @@ export function detectPerStringTuner(
     return { peak: best, cents: bestCents };
   };
 
-  // Mode Kunci Senar: cek nada terbuka senar (termasuk offset Capo) +-140 cents
+  // Mode Manual (Kunci 1 Senar): tangkap rentang stem lebar +-450 cents (ala GuitarTuna Manual)
   if (
     lockedStringIndex !== null &&
     lockedStringIndex >= 0 &&
@@ -841,9 +842,9 @@ export function detectPerStringTuner(
     effectiveLockedMidi !== null &&
     effectiveLockedFreq !== null
   ) {
-    const openH1 = findPeakInWindow(effectiveLockedFreq, 140);
-    const openH2 = findPeakInWindow(2 * effectiveLockedFreq, 140);
-    if (openH1.peak || (lockedStringIndex <= 1 && openH2.peak)) {
+    const openH1 = findPeakInWindow(effectiveLockedFreq, 450);
+    const openH2 = findPeakInWindow(2 * effectiveLockedFreq, 380);
+    if (openH1.peak || (lockedStringIndex <= 2 && openH2.peak)) {
       const freq = openH1.peak
         ? openH1.peak.freqHz
         : (openH2.peak?.freqHz ?? effectiveLockedFreq) / 2;
@@ -865,7 +866,7 @@ export function detectPerStringTuner(
       };
     }
 
-    // Jika bukan open string, cari fret 1..15 relatif terhadap Capo pada senar terkunci
+    // Jika di luar rentang open +-450 cents, cek fret 1..15 relatif terhadap Capo
     let bestFret = -1;
     let bestScore = 0;
     let bestFreq = 0;
@@ -906,6 +907,32 @@ export function detectPerStringTuner(
     }
 
     return idle;
+  }
+
+  // Mode Auto: prioritaskan fundamental monophonic murni agar tidak loncat ke senar harmonik
+  const mono = detectMonophonicFundamental(peaks, 40, 76);
+  if (mono && mono.isMonophonic) {
+    const mapped = mapMidiToNaturalString(mono.midi, capoFret);
+    if (mapped) {
+      const targetHz = 440 * Math.pow(2, (mono.midi - 69) / 12);
+      const cents = Math.max(-50, Math.min(50, mono.centsOff));
+      const inTune = Math.abs(mono.centsOff) <= 5;
+      const strNum = [6, 5, 4, 3, 2, 1][mapped.stringIndex] as 6 | 5 | 4 | 3 | 2 | 1;
+      const openPc = (OPEN_STRING_MIDI[mapped.stringIndex] + capoFret) % 12;
+      return {
+        isActive: true,
+        stringIndex: mapped.stringIndex,
+        stringNumber: strNum,
+        openNote: capoFret === 0 ? STANDARD_TUNING[mapped.stringIndex] : DISPLAY_ROOT_NAMES[openPc],
+        detectedNote: midiToNoteLabel(mono.midi),
+        fret: mapped.fret,
+        frequencyHz: Math.round(mono.freqHz * 10) / 10,
+        targetHz: Math.round(targetHz * 10) / 10,
+        centsOff: cents,
+        inTune,
+        tuningHint: inTune ? "Pas" : mono.centsOff < 0 ? "Naikkan" : "Turunkan",
+      };
+    }
   }
 
   // Mode Auto: pilih senar paling dominan dari deteksi aktif 6 senar
@@ -976,10 +1003,21 @@ export function analyzeAnalyserNode(
  * agar chord akurat dan tidak menebak sembarangan saat hanya 1 senar dipetik atau derau masuk.
  */
 export function matchChord(
-  chroma: number[],
+  rawChroma: number[],
   minSimilarity: number = DEFAULT_MIN_SIMILARITY,
-  bassChroma?: number[]
+  rawBassChroma?: number[]
 ): ChordMatchResult {
+  const peakVal = Math.max(...rawChroma, 0);
+  if (peakVal <= 0.01) {
+    return { bestMatch: null, topCandidates: [], isSingleNoteSignal: false };
+  }
+  const chroma = peakVal < 0.999 ? rawChroma.map((v) => v / peakVal) : rawChroma;
+  const bassPeak = rawBassChroma ? Math.max(...rawBassChroma, 0) : 0;
+  const bassChroma =
+    rawBassChroma && bassPeak > 0.01 && bassPeak < 0.999
+      ? rawBassChroma.map((v) => v / bassPeak)
+      : rawBassChroma;
+
   const strongNotes = chroma.filter((v) => v >= 0.22).length;
   const presentNotes = chroma.filter((v) => v >= 0.12).length;
 
@@ -1039,8 +1077,15 @@ export function matchChord(
       const charPc = chord.chromaNotes[1];
       const charEnergy = chroma[charPc] ?? 0;
 
-      if (rootEnergy < 0.24) missingPenalty += 0.18;
-      if (charEnergy < 0.18) missingPenalty += 0.17;
+      if (rootEnergy < 0.34) missingPenalty += 0.22;
+      if (charEnergy < 0.24) missingPenalty += 0.22;
+
+      // Triad 3-nada (Major/Minor/Sus2/Sus4) wajib punya nada ke-5; chord 4-nada (7th/Min7/Maj7) boleh omit 5th sesuai voicing gitar
+      if (chord.chromaNotes.length === 3 && chord.quality !== "5") {
+        const fifthPc = chord.chromaNotes[2];
+        const fifthEnergy = chroma[fifthPc] ?? 0;
+        if (fifthEnergy < 0.14) missingPenalty += 0.18;
+      }
 
       // Guard khusus Power Chord ("5"): tolak jika nada 3rd (major/minor) hadir
       if (chord.quality === "5") {
@@ -1167,12 +1212,12 @@ export class ChordStabilizer {
     releaseMs?: number;
     emaAlpha?: number;
   }) {
-    this.windowSize = options?.windowSize ?? 9;
-    this.initialLockFrames = options?.initialLockFrames ?? 6;
-    this.switchLockFrames = options?.switchLockFrames ?? 6;
-    this.holdMs = options?.holdMs ?? 550;
-    this.releaseMs = options?.releaseMs ?? 1050;
-    this.emaAlpha = options?.emaAlpha ?? 0.34;
+    this.windowSize = options?.windowSize ?? 11;
+    this.initialLockFrames = options?.initialLockFrames ?? 8;
+    this.switchLockFrames = options?.switchLockFrames ?? 8;
+    this.holdMs = options?.holdMs ?? 450;
+    this.releaseMs = options?.releaseMs ?? 900;
+    this.emaAlpha = options?.emaAlpha ?? 0.3;
   }
 
   reset(capoFret: number = 0): void {
@@ -1304,8 +1349,9 @@ export class ChordStabilizer {
     const isAboveAmbient =
       this.ambientRmsFloor <= 0 ||
       Boolean(this.lockedCandidate) ||
-      rms >= this.ambientRmsFloor * 1.85;
-    const isAboveGate = isAboveManualGate && isAboveAmbient;
+      rms >= this.ambientRmsFloor * 2.25;
+    const isBroadbandClutter = !this.lockedCandidate && peaks.length > 26;
+    const isAboveGate = isAboveManualGate && isAboveAmbient && !isBroadbandClutter;
     const idleTuner = detectPerStringTuner([], lockedStringIndex, capoFret);
 
     if (!isAboveGate) {
@@ -1410,6 +1456,11 @@ export class ChordStabilizer {
       }
     }
 
+    // Hitung aktivitas 6 senar terlebih dahulu agar verifikasi chord punya bukti fisik senar bunyi
+    const tentativeShape = this.toShapeMatch(this.lockedCandidate, capoFret)?.chord ?? null;
+    const rawStrings = detectActiveStrings(peaks, tentativeShape, capoFret);
+    const rawRingingCount = rawStrings.filter((s) => s.isRinging).length;
+
     if (isMonophonicPluck) {
       this.singleNoteActive = true;
       this.latestCandidates = [];
@@ -1438,16 +1489,23 @@ export class ChordStabilizer {
           this.recentIds = [];
         }
       } else {
-        // Cegah tebakan ngawur sebelum chord terdengar mantap:
-        // butuh skor kuat (>= 0.78) ATAU jarak aman dari kandidat ke-2 (>= 0.04)
+        // Wajib benar-benar terdengar seperti genjrengan chord (>= 3 senar bergetar untuk triad/tetrad)
+        // dan skor kuat serta unggul jelas dari kandidat runner-up
         const runnerUp = match.topCandidates[1];
         const margin =
           match.bestMatch && runnerUp
             ? match.bestMatch.score - runnerUp.score
             : 1;
+        const hasEnoughRingingStrings =
+          !match.bestMatch ||
+          match.bestMatch.chord.quality === "5" ||
+          rawRingingCount >= 3 ||
+          (rawRingingCount >= 2 && match.bestMatch.score >= 0.87);
         const isClearFrame =
-          match.bestMatch &&
-          (match.bestMatch.score >= 0.78 || margin >= 0.04);
+          Boolean(match.bestMatch) &&
+          hasEnoughRingingStrings &&
+          (match.bestMatch!.score >= 0.84 ||
+            (match.bestMatch!.score >= 0.8 && margin >= 0.04));
 
         const frameId = isClearFrame ? match.bestMatch!.chord.id : null;
         this.recentIds.push(frameId);
@@ -1484,12 +1542,11 @@ export class ChordStabilizer {
     }
 
     const shapeMatch = this.toShapeMatch(this.lockedCandidate, capoFret);
-    const rawStrings = detectActiveStrings(
-      peaks,
-      shapeMatch?.chord ?? null,
-      capoFret
-    );
-    this.blendStrings(rawStrings, isMonophonicPluck);
+    const finalStrings =
+      shapeMatch?.chord && shapeMatch.chord !== tentativeShape
+        ? detectActiveStrings(peaks, shapeMatch.chord, capoFret)
+        : rawStrings;
+    this.blendStrings(finalStrings, isMonophonicPluck);
     const tunerReading = this.smoothTuner(
       detectPerStringTuner(peaks, lockedStringIndex, capoFret)
     );

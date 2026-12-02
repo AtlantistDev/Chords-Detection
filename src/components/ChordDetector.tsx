@@ -78,13 +78,14 @@ interface ProgressionEntry {
 const EMPTY_CHROMA = new Array<number>(12).fill(0);
 const MIN_GATE_DB = -72;
 const MAX_GATE_DB = -18;
-const DEFAULT_GATE_DB = -38;
+const DEFAULT_GATE_DB = -30;
 const METER_MIN_DB = -72;
 const METER_MAX_DB = -6;
 const MIN_INPUT_GAIN = 1;
 const MAX_INPUT_GAIN = 8;
-const DEFAULT_INPUT_GAIN = 1.5;
+const DEFAULT_INPUT_GAIN = 1.2;
 const CALIBRATION_FRAME_COUNT = 28; // ~450ms sampling sunyi ruangan
+const AUTO_WARMUP_FRAMES = 18; // ~300ms kalibrasi otomatis saat mic dinyalakan
 
 const SIMULATOR_TABS: SimulatorTab[] = [
   "Populer",
@@ -482,6 +483,12 @@ export function ChordDetector() {
         const freqBuffer = new Float32Array(analyser.frequencyBinCount);
         const timeBuffer = new Float32Array(analyser.fftSize);
 
+        // Kalibrasi lantai derau ruangan otomatis ~300ms saat mikrofon mulai aktif
+        calibPeakRmsDbRef.current = -90;
+        calibAccumSpectrumRef.current = new Float32Array(freqBuffer.length).fill(-120);
+        calibFramesLeftRef.current = AUTO_WARMUP_FRAMES;
+        setCalibrationStatus("sampling");
+
         const processFrame = () => {
           if (
             !isMountedRef.current ||
@@ -492,6 +499,7 @@ export function ChordDetector() {
           }
 
           const now = performance.now();
+          const isCalibratingNow = calibFramesLeftRef.current > 0;
           const analysis = analyzeAnalyserNode(
             analyserNodeRef.current,
             freqBuffer,
@@ -501,30 +509,35 @@ export function ChordDetector() {
           );
           latestRmsDbRef.current = analysis.rmsDb;
 
-          // Akumulasi profil spektrum ruangan bila sedang kalibrasi sunyi
-          if (calibFramesLeftRef.current > 0) {
-            const acc =
-              calibAccumSpectrumRef.current ??
-              new Float32Array(freqBuffer.length).fill(-120);
-            for (let i = 0; i < freqBuffer.length; i += 1) {
-              if (freqBuffer[i] > acc[i]) {
-                acc[i] = freqBuffer[i];
+          // Akumulasi profil spektrum ruangan bila sedang kalibrasi sunyi / warmup otomatis
+          if (isCalibratingNow) {
+            // Hindari mencemari profil sunyi bila pengguna sudah langsung menggenjreng keras saat warmup
+            if (analysis.rmsDb < -18 || analysis.prominenceDb < 14) {
+              const acc =
+                calibAccumSpectrumRef.current ??
+                new Float32Array(freqBuffer.length).fill(-120);
+              for (let i = 0; i < freqBuffer.length; i += 1) {
+                if (freqBuffer[i] > acc[i]) {
+                  acc[i] = freqBuffer[i];
+                }
               }
-            }
-            calibAccumSpectrumRef.current = acc;
-            if (analysis.rmsDb > calibPeakRmsDbRef.current) {
-              calibPeakRmsDbRef.current = analysis.rmsDb;
+              calibAccumSpectrumRef.current = acc;
+              if (analysis.rmsDb > calibPeakRmsDbRef.current) {
+                calibPeakRmsDbRef.current = analysis.rmsDb;
+              }
             }
             calibFramesLeftRef.current -= 1;
 
             if (calibFramesLeftRef.current === 0) {
-              ambientSpectrumRef.current = acc;
+              if (calibAccumSpectrumRef.current) {
+                ambientSpectrumRef.current = calibAccumSpectrumRef.current;
+              }
               calibAccumSpectrumRef.current = null;
               const peakRoomDb = calibPeakRmsDbRef.current;
               const targetDb =
                 peakRoomDb <= -80
                   ? DEFAULT_GATE_DB
-                  : Math.max(-56, Math.min(-22, Math.round(peakRoomDb + 7)));
+                  : Math.max(DEFAULT_GATE_DB, Math.min(-20, Math.round(peakRoomDb + 7)));
 
               setNoiseGateDb(targetDb);
               noiseGateRmsRef.current = dbToLinearRms(targetDb);
@@ -563,7 +576,7 @@ export function ChordDetector() {
             peaks: analysis.peaks,
             rms: analysis.rms,
             noiseGate: noiseGateRmsRef.current,
-            hasSignal: analysis.hasSignal,
+            hasSignal: isCalibratingNow ? false : analysis.hasSignal,
             timestampMs: now,
             lockedStringIndex: lockedStringRef.current,
             capoFret: capoRef.current,
